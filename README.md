@@ -1,6 +1,6 @@
 # Lumen Terrain
 
-**Server-side terrain diagnostics for Minecraft 26.3 (Fabric).**
+**Server-side terrain diagnostics for Minecraft 26.4 (Fabric).**
 
 LTE observes generated chunks and computes read-only surface diagnostics. Source inspection finds no LTE path that writes chunk blocks, heightmaps, biomes, structures, or features. This describes the inspected code, not an experimental proof that all LTE and vanilla world files are identical. CPU workers and optional OpenCL GPU workers can process separate diagnostic tasks concurrently; this does not accelerate Minecraft's terrain generation.
 
@@ -8,17 +8,19 @@ LTE observes generated chunks and computes read-only surface diagnostics. Source
 
 | Component | Target |
 |---|---|
-| Minecraft | 26.3 |
-| Fabric Loader | 0.20.1 or later |
-| Fabric API | 0.166.2+26.3 |
-| Java | 25 or later |
+| Minecraft | 26.4 |
+| Fabric Loader | 0.20.1 (tested) |
+| Fabric API | 0.169.3+26.4 |
+| Java | 25 (required; later runtime versions have not been verified) |
 | Gradle wrapper | 9.8.0 |
 
-Gradle 9.8 is required by the resolved Fabric Loom 1.19 snapshot. This workspace resolved the selector to Loom 1.19.7 during verification.
+The build pins published Fabric Loom 1.19.7 and uses the Gradle 9.8 wrapper. Fabric metadata allows Loader 0.20.1 and later and Java 25 and later; later versions have not been tested here.
+
+This Minecraft 26.4 compatibility update is Lumen Terrain 2.0.1, a patch release on the existing 2.0 line. It does not replace or re-version planned VRAM, DRAM, macOS x86-64, machine-learning, or predictive-generation roadmap milestones.
 
 ## Read-only analysis pipeline
 
-LTE listens to Fabric API's `ServerChunkEvents.CHUNK_GENERATE` callback. It copies a dimension-aware 256-column surface snapshot and queues only that detached integer array. Minecraft's `ChunkAccess.getHeight` lazily creates and stores a heightmap when one is absent, so LTE does not call it. LTE reads an already-present heightmap through the read-only heightmap collection, or scans chunk block states with the exact `WORLD_SURFACE_WG` predicate if the map is absent.
+LTE listens to Fabric API's `ServerChunkEvents.CHUNK_LOAD` event and observes only callbacks whose `generated` flag is true. This is the supported replacement for the deprecated `CHUNK_GENERATE` event. It copies a dimension-aware 256-column surface snapshot and queues only that detached integer array. Minecraft's `ChunkAccess.getHeight` lazily creates and stores a heightmap when one is absent, so LTE does not call it. LTE reads an already-present heightmap through the read-only heightmap collection, or scans chunk block states with the exact `WORLD_SURFACE_WG` predicate if the map is absent.
 
 The snapshot copy allocates and copies 256 heights for each observed chunk. When a suitable heightmap is already available, LTE reads 256 column values; when it is unavailable, the callback may scan block states down the chunk's full build-height range for each column until it finds a matching surface. That fallback can cost more. Snapshot extraction happens in the generated-chunk callback, so this work can add CPU time to the generation thread. Normally only the detached diagnostic computation is queued for workers; if the bounded queue is full, LTE computes that small CPU diagnostic inline in the callback. These are potential timing and CPU costs, not evidence that LTE changes world-generation output.
 
@@ -42,10 +44,10 @@ These are the four targets configured in the native build and JAR assembly workf
 
 | Platform | Native artifact | Verification in this workspace |
 |---|---|---|
-| Windows x86-64 | DLL | Cross-platform workflow prepared; local hardware test pending |
-| Linux x86-64 | .so | CMake build and Intel UHD OpenCL test passed |
-| Linux ARM64 | .so | GitHub Actions build/test target prepared; not run here |
-| macOS ARM64 | .dylib | GitHub Actions build/test target prepared; not run here |
+| Windows x86-64 | DLL | 26.3 CI passed; 26.4 verification pending |
+| Linux x86-64 | .so | 26.4 local CMake/OpenCL and JNI smoke tests passed; 26.3 CI passed; 26.4 CI pending |
+| Linux ARM64 | .so | 26.3 CI passed; 26.4 verification pending |
+| macOS ARM64 | .dylib | 26.3 CI passed; 26.4 verification pending |
 
 Windows ARM64 and macOS x86-64 are not supported by the current native bundle. A server without a bundled native library or OpenCL device uses the Java CPU path.
 
@@ -102,7 +104,7 @@ The JAR includes native artifacts staged under native/artifacts/<platform>/. The
 After a successful Actions run, download `lumen-terrain-engine-cross-platform` from the run's **Artifacts** section. Each native build and test report is available separately as `native-<platform-id>` and `test-reports-<platform-id>`. Verify a downloaded JAR with:
 
 ```bash
-python3 tools/verify_native_jar.py lumen-terrain-engine-2.0.0.jar
+python3 tools/verify_native_jar.py lumen-terrain-engine-2.0.1.jar
 ```
 
 Native development requires CMake 3.20 or later, a C++20 compiler, Java 25 JNI headers, and the vendored Khronos OpenCL headers. Linux builds need the OpenCL ICD loader development package (`ocl-icd-opencl-dev` on Ubuntu); macOS links the system OpenCL framework. Windows x86-64 requires the Visual Studio x64 C++ toolchain (`cl.exe` and `lib.exe`): CMake creates a 64-bit OpenCL import library from the vendored `native/third_party/opencl.def`, so an OpenCL SDK is not required to compile. Running the Windows GPU test still requires the standard `OpenCL.dll` loader and compatible Intel/NVIDIA vendor drivers. Hosted CI has no GPU, so it runs the CPU native test on Windows and cannot validate Windows device enumeration or dispatch. Linux and macOS workflow jobs also run the full native harness when their OpenCL loader/framework is available; a physical GPU is not expected there.
@@ -111,7 +113,11 @@ Native development requires CMake 3.20 or later, a C++20 compiler, Java 25 JNI h
 
 Verification and limitations are recorded in `ENGINEERING-AUDIT.md`. The Java suite covers queue lifecycle, hybrid routing policy, deterministic diagnostics, and CPU fallback. Native CPU/OpenCL comparisons use exact integer gradients.
 
-A live Minecraft 26.3 server test exercised the generated-chunk observer, CPU/GPU work distribution, and a birch forest area. Separate vanilla-only and LTE worlds used the same seed and settings. Their full saved chunk NBT did not match; repeated vanilla-only runs also differed, so exact vanilla parity is not established by the current multi-run test. `tools/compare_generated_worlds.py` compares chunk NBT while ignoring only the per-chunk `LastUpdate` game-time field.
+Historical 26.3 server testing exercised the generated-chunk observer, CPU/GPU work distribution, and a birch forest area. Separate vanilla-only and LTE worlds used the same seed and settings. Their full saved chunk NBT did not match; repeated vanilla-only runs also differed, so exact vanilla parity is not established by the multi-run test. This is not a Minecraft 26.4 world-generation test. `tools/compare_generated_worlds.py` compares chunk NBT while ignoring only the per-chunk `LastUpdate` game-time field.
+
+Minecraft 26.4 adds Ice Caves and changes world-upgrade generation, data-pack/resource-pack formats, terrain vertex data, and the default graphics backend. LTE's observer consumes generated chunk height data and does not implement terrain generation or client rendering; no rendering/Vulkan code or terrain vertex data is used by this server-only mod. The 26.4 API compatibility build and Java tests pass locally, but the four-platform 26.4 CI matrix and a live 26.4 server/world test are still pending. No 26.4 vanilla-parity claim is made.
+
+The local Java 25 JNI smoke test emitted the JVM's restricted-native-access warning for `System.load`; it completed successfully. Later Java runtime versions have not been verified and may require an explicit native-access launch option.
 
 The former `NoiseBasedChunkGenerator` mixin was diagnostic only: it called `TerrainAnalyzer.analyze` at the end of `buildSurface`. Source inspection found no code that applied its detached height-modification output to Minecraft chunks, and no `TerrainCommitter` implementation. The mixin and its configuration were intentionally removed when observation moved to Fabric's generated-chunk event. The previously reported misplaced wood and unusually tall birch symptoms remain unreproduced, and their root cause is unknown. The existing test server world and its EULA file were preserved; isolated copies were used for world-generation comparisons.
 

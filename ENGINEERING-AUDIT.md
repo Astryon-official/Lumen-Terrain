@@ -203,3 +203,55 @@ The dated 2026-11-26 totals above are historical results from that verification 
 - Strict verification of the local runtime JAR still correctly rejects it because Windows x86-64, Linux ARM64, and macOS ARM64 binaries are unavailable locally. No CI workflow was triggered; the current four-platform builds and assembled JAR remain unverified.
 
 The focused follow-up adds regression coverage for worker restart/interruption, queue shutdown admission and draining, native device-index pinning/failover, throughput-weighted device selection, and worker-before-native shutdown ordering. See `ENGINEERING-VERIFICATION-REPORT.md` for the detailed test commands, implementation findings, readiness status, and remaining CI-only checks. Overall release approval remains pending.
+
+## Minecraft 26.4 compatibility update (Lumen Terrain 2.0.1)
+
+### Version and dependency decision
+
+Lumen Terrain 2.0.1 is a Minecraft compatibility maintenance patch on the existing 2.0 line. It does not consume, replace, or assign versions to the planned VRAM integration, DRAM integration, macOS x86-64 support, machine learning, or predictive-generation milestones. No roadmap file or GitHub milestones are present in this repository; those stated future items remain future work.
+
+Dependency versions were checked against published metadata rather than inferred:
+
+- Mojang's version manifest lists Minecraft **26.4** as a stable release dated 2026-12-08, with Java runtime major version **25**.
+- Fabric's game/loader metadata lists **Fabric Loader 0.20.1** as stable and compatible with Minecraft 26.4.
+- Fabric Maven publishes **Fabric API 0.169.3+26.4**; its POM resolves successfully.
+- Fabric Loom **1.19.7** is published and resolved in this build. The build now pins that tested version instead of using a moving `1.19-SNAPSHOT` selector. Gradle wrapper remains 9.8.
+- `build.gradle` declares no separate Yarn/mappings artifact. Minecraft classes are resolved through Loom; the existing Mojang-named world-generation imports compile against the 26.4 dependency set.
+
+The mod artifact version is **2.0.1**. The unchanged native engine API reports **2.0.0**; the patch changes mod/game compatibility metadata and does not change the native processing ABI or algorithm. Native extraction scoping uses the mod version.
+
+### Minecraft 26.4 change assessment
+
+Mojang's [Minecraft: Java Edition 26.4 release notes](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-4) report Ice Caves/world-upgrade generation changes, data-pack version 129.0, resource-pack version 104.0, terrain vertex-data and packing changes, and Vulkan becoming the default graphics backend.
+
+The relevant source assessment is:
+
+- **World generation:** new Ice Caves and world-upgrade generation are performed by Minecraft. Fabric's [26.4 `ServerChunkEvents` source](https://github.com/FabricMC/fabric/blob/26.4/fabric-lifecycle-events-v1/src/main/java/net/fabricmc/fabric/api/event/lifecycle/v1/ServerChunkEvents.java) marks `CHUNK_GENERATE` deprecated and explicitly directs consumers to `CHUNK_LOAD`; its callback supplies a `generated` flag. LTE now uses `CHUNK_LOAD` and observes only callbacks with `generated=true`, retaining generated-only behavior. A regression test verifies that ordinary loads are ignored. LTE does not participate in biome placement, carvers, upgrades, or feature generation.
+- **Heightmap/data structures:** `HeightMapBuilder` continues to read an existing heightmap or use its existing read-only block-state scan fallback. Its 26.4 compilation passed. The native interface remains a detached 256-element `int` height snapshot; no game object crosses JNI.
+- **Rendering and Vulkan:** the mod declares `environment: server`, has no renderer, shader, terrain-vertex, or Vulkan integration, and does not read client render buffers. These 26.4 client rendering changes are not applicable to its current architecture.
+- **Data/resource packs:** the repository contains no custom Minecraft data pack or resource pack whose format needs migration. Pack formats and world-upgrade behavior belong to Minecraft/Fabric.
+- **CPU/GPU/native:** LTE's native path is OpenCL-based and processes integer height snapshots. Minecraft's client graphics backend change does not change this API. A Linux CPU/OpenCL integration run passed; other physical devices were not tested.
+
+### Verification performed for 2.0.1 / Minecraft 26.4
+
+- `./gradlew build -x cleanNativeStaging --rerun-tasks --console=plain --no-daemon` — **PASS**, Gradle resolved Loom 1.19.7 and the 26.4/Fabric dependency set, compiled production and tests, ran 31 Java tests (0 failures/errors/skips), and assembled `build/libs/lumen-terrain-engine-2.0.1.jar`.
+- `python3 -m unittest discover -s tools/tests -v` — **PASS**, 6/6 strict native-JAR verifier tests.
+- `cmake -S native -B /tmp/lte-native-verify-26.4-final -DCMAKE_BUILD_TYPE=Release -DLTE_JAVA_HOME="$JAVA_HOME" && cmake --build /tmp/lte-native-verify-26.4-final --config Release --parallel && ctest --test-dir /tmp/lte-native-verify-26.4-final --output-on-failure` — **PASS**, native build and CTest 2/2.
+- `/tmp/lte-native-verify-26.4-final/LTE_Test` — **PASS** on Linux x86-64, Intel UHD Graphics 630; CPU/OpenCL outputs matched with zero mismatches, including resource and shutdown/reinitialize checks.
+- Standalone `LTESmokeTest` compiled against and ran from the final 2.0.1 JAR — **PASS**: Linux x86-64 platform/resource resolution, native extraction/loading, Intel OpenCL enumeration, CPU/GPU benchmarks, processing, invalid-input handling, and shutdown. It reported native API version 2.0.0, unchanged by the compatibility patch. The test extraction was isolated under `/tmp/lte-compat-smoke-final-26.4/`.
+- Fabric metadata JSON — **PASS**; the built JAR contains version 2.0.1 and Minecraft `~26.4`.
+- Strict verifier on the local JAR — **EXPECTED INCOMPLETE**: it rejects missing Windows x86-64, Linux ARM64, and macOS ARM64 libraries. The existing local Linux artifact was preserved; no other native binaries were fabricated.
+- `git diff --check` — **PASS** after preserving the original native core's 2.0.0 API version.
+
+The latest CMake build emitted existing unused JNI-parameter/`g_sink` warnings and deprecation warnings for OpenCL extension/queue APIs; the build and tests passed. The Java 25 smoke test also emitted the JVM restricted-native-access warning for `System.load`; the call succeeded, but later JDK releases may require an explicit native-access launch option.
+
+The 26.4 compile exposed the Fabric `CHUNK_GENERATE` deprecation. It was not treated as cosmetic: the Fabric API source documents `CHUNK_LOAD` as its replacement. The observer/event registration was updated accordingly; the new test covers the non-generated load guard. The forced rebuild no longer emitted the Java deprecated-API note for `LTEServerEvents`.
+
+### Verification still pending
+
+- No Minecraft 26.4 server/world was launched in this environment. Build and compile checks confirm compile-time dependency/API compatibility, but live 26.4 generated-world behavior and parity have not been tested.
+- Run [48522337214](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/48522337214) completed successfully on `main` at `d5056c4065112f0e512de1d8d4cd2fb24f1c082a` for `windows-x86_64`, `linux-x86_64`, `linux-arm64`, and `macos-arm64`, including the cross-platform JAR assembly and strict verification. This verifies the preceding Minecraft 26.3 candidate only. The four 26.4 matrix builds/tests and exact four-native 2.0.1 JAR remain pending; this update has not been committed or pushed and no workflow was triggered.
+- Physical Windows Intel/NVIDIA, Linux ARM64, and macOS ARM64 hardware remains untested. Hosted CI validates builds/tests, not physical GPU drivers.
+- The historical world-comparison findings remain unchanged: exact vanilla parity is not established, and the reported misplaced-wood/tall-tree symptoms remain unexplained.
+
+The current 26.4 implementation is locally buildable and test-passing, but cross-platform 26.4 verification and live-server testing remain outstanding. This is not a release approval.

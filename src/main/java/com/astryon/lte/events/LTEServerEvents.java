@@ -15,8 +15,8 @@ public class LTEServerEvents {
 
     public static void register() {
 
-        ServerChunkEvents.CHUNK_GENERATE.register(
-                TerrainGenerationObserver::onChunkGenerate);
+        ServerChunkEvents.CHUNK_LOAD.register(
+                TerrainGenerationObserver::onChunkLoad);
 
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
 

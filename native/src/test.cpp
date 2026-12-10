@@ -15,7 +15,7 @@
 using namespace LTE;
 
 /*
- * LTE 2.0.0 native test (multi-device diagnostics)
+ * LTE 2.0.1 native test (multi-device diagnostics)
  *
  * 1. CPU terrain processing on deterministic input.
  * 2. Multi-device enumeration and per-device reporting.
@@ -82,7 +82,7 @@ double ExpectedGradient(const int* heights, int index)
 
 int main()
 {
-    std::printf("=== Lumen Terrain Engine 2.0.0 native test ===\n\n");
+    std::printf("=== Lumen Terrain Engine 2.0.1 native test ===\n\n");
 
 
     /*

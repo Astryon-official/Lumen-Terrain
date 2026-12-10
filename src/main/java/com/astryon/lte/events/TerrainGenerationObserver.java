@@ -15,6 +15,13 @@ import net.minecraft.world.level.chunk.LevelChunk;
 public final class TerrainGenerationObserver {
     private TerrainGenerationObserver() {}
 
+    public static void onChunkLoad(
+            ServerLevel world, LevelChunk chunk, boolean generated) {
+        if (generated) {
+            onChunkGenerate(world, chunk);
+        }
+    }
+
     public static void onChunkGenerate(ServerLevel world, LevelChunk chunk) {
         if (CompletedChunkCache.isCompleted(chunk) || ChunkQueue.contains(chunk)) {
             return;
