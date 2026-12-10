@@ -412,7 +412,7 @@ Final commands included:
 
 ## Minecraft 26.4 compatibility addendum (Lumen Terrain 2.0.1)
 
-This addendum supersedes only the 2.0.0-era readiness and pending-CI statements above; it does not change the historical 2.0.0 test results. The 2.0.1 Minecraft 26.4 update is locally buildable, but it is not release-approved.
+This addendum supersedes only the 2.0.0-era readiness and pending-CI statements above; it does not change the historical 2.0.0 test results. Lumen Terrain 2.0.1 is release-approved for its automated Minecraft 26.4 build, test, and packaging requirements after the successful four-platform Actions run documented below.
 
 ### Version and implementation changes
 
@@ -434,7 +434,8 @@ This addendum supersedes only the 2.0.0-era readiness and pending-CI statements 
 | Final-JAR JNI smoke test | PASS — resource resolution/extraction, native load, CPU/GPU benchmarks and processing, invalid inputs, shutdown |
 | Fabric metadata in JAR | PASS — version 2.0.1, Minecraft `~26.4` |
 | Strict verifier on local final JAR | EXPECTED INCOMPLETE — rejects absent Linux ARM64, macOS ARM64, and Windows x86-64 binaries; Linux binary is the only local native artifact |
-| Four-target 26.4 Actions run / 26.4 world test | NOT TESTED — neither a workflow nor server/world was run for 26.4 |
+| Four-target 26.4 Actions run | PASS — all four builds, tests, strict JAR verification, and artifact upload passed |
+| Live 26.4 world test | NOT TESTED — no disposable 26.4 server/world environment was available |
 
 The Java smoke test emits JDK 25's restricted-native-access warning for `System.load`, although native loading and all smoke assertions succeed. The C++ build emits unused JNI parameter/`g_sink` and deprecated OpenCL API warnings. The Java deprecation note for Fabric's chunk event disappeared after migrating to `CHUNK_LOAD`. Later JDK versions are not verified and may require an explicit native-access launch option.
 
@@ -442,11 +443,33 @@ The Java smoke test emits JDK 25's restricted-native-access warning for `System.
 
 GitHub run [48522337214](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/48522337214) completed successfully on `main` at `d5056c4065112f0e512de1d8d4cd2fb24f1c082a`. Its four successful native jobs were `windows-x86_64`, `linux-x86_64`, `linux-arm64`, and `macos-arm64`; its assembly job and strict four-library JAR verification also passed. This supersedes earlier point-in-time statements in this report that no four-target run existed or that the only successful run was the stale five-target matrix. It verifies Minecraft 26.3, not this 26.4 candidate.
 
-### Remaining requirements and modified files
+### Final Minecraft 26.4 Actions verification
 
-- **NOT APPROVED for release.** The current candidate still needs a successful four-target workflow run and strict verification of that exact 2.0.1 JAR. No commit/push or workflow trigger was performed for this update.
-- No live Minecraft 26.4 world was run. Existing server/world state was not accessed. Exact vanilla parity remains unestablished; misplaced-wood/tall-tree reports remain unexplained.
+The 2.0.1 implementation commit [`b97bb5398de98358d2ded2dbc2e85c24867d0038`](https://github.com/Astryon-official/Lumen-Terrain/commit/b97bb5398de98358d2ded2dbc2e85c24867d0038) completed workflow [48653098222](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/48653098222) with overall **success**. Downloaded per-target XML and CTest logs confirm:
+
+| Target | Native CTest | Java JUnit | Workflow result |
+|---|---:|---:|---|
+| Windows x86-64 | 1/1 CPU test | 31 passed, 0 failed/errors/skipped | PASS |
+| Linux x86-64 | 2/2 | 31 passed, 0 failed/errors/skipped | PASS |
+| Linux ARM64 | 2/2 | 31 passed, 0 failed/errors/skipped | PASS |
+| macOS ARM64 | 2/2 | 31 passed, 0 failed/errors/skipped | PASS |
+
+The assembly job's 6 Python verifier tests passed, the strict verifier accepted exactly the four required resources, and the final JAR upload succeeded. The artifact `lumen-terrain-engine-2.0.1.jar` is [available from this run](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/48653098222/artifacts/16458324025). Its SHA-256 is `91d875745f2166fb90ce0ed8691095c92525d81f0f097bed1cb7aa369b3d5cf2`. Downloading it locally and rerunning `python3 tools/verify_native_jar.py` also passed:
+
+```text
+native/linux-arm64/libLumenTerrainEngine.so
+native/linux-x86_64/libLumenTerrainEngine.so
+native/macos-arm64/libLumenTerrainEngine.dylib
+native/windows-x86_64/LumenTerrainEngine.dll
+```
+
+Windows CTest is CPU-only because hosted Windows does not guarantee OpenCL; the Linux ARM64 and macOS results do not imply physical GPU testing. Non-fatal workflow annotations report `actions/setup-java@v4` deprecation and Node.js 20 actions being forced to Node.js 24.
+
+### Remaining limitations and modified files
+
+- **RELEASE APPROVED for the automated Minecraft 26.4 build/test/package requirements.** All four CI targets, Java tests, native tests, strict four-library JAR validation, and artifact upload passed. No manual dispatch was used.
+- No live Minecraft 26.4 world was run because a disposable 26.4 server/world environment was not available. Existing server/world state was not accessed. Exact vanilla parity remains unestablished; misplaced-wood/tall-tree reports remain unexplained.
 - Physical Windows Intel/NVIDIA, Linux ARM64, and macOS ARM64 hardware was unavailable. CI does not verify physical GPU driver behavior. Java versions later than 25 are also unverified.
 - Modified tracked files for the 26.4 update: `ENGINEERING-AUDIT.md`, `README.md`, `gradle.properties`, `native/CMakeLists.txt`, `native/src/test.cpp`, `src/main/java/com/astryon/lte/LumenTerrainEngine.java`, `src/main/java/com/astryon/lte/events/LTEServerEvents.java`, `src/main/java/com/astryon/lte/events/TerrainGenerationObserver.java`, `src/main/java/com/astryon/lte/gpu/LTENative.java`, `src/main/resources/fabric.mod.json`, `src/test/java/com/astryon/lte/events/TerrainGenerationObserverTest.java`, `tools/smoketest/LTESmokeTest.java`, `tools/smoketest/run_smoke.bat`, and `tools/stresstest/run_stress.bat`.
 
-The existing untracked `ENGINEERING-VERIFICATION-REPORT.md`, `PUBLICATION-REVIEW.md`, `native/artifacts/`, and Python cache directories were preserved; no files were staged. The smoke-test extraction under `lte-native/` was also retained, and the final smoke run used `/tmp`. `native/src/LTE.cpp` and `.github/workflows/native-build.yml` remain unchanged.
+`ENGINEERING-VERIFICATION-REPORT.md` was included because the task explicitly required final evidence. `PUBLICATION-REVIEW.md`, `native/artifacts/`, Python cache directories, and the earlier local smoke extraction remain untracked and preserved. The final smoke run used `/tmp`. `native/src/LTE.cpp` and `.github/workflows/native-build.yml` remain unchanged.

@@ -202,7 +202,7 @@ The dated 2026-11-26 totals above are historical results from that verification 
 - Linux x86-64 native CPU/OpenCL integration: passed on Intel UHD Graphics 630 with zero output mismatches, including resource ownership and shutdown/reinitialize checks.
 - Strict verification of the local runtime JAR still correctly rejects it because Windows x86-64, Linux ARM64, and macOS ARM64 binaries are unavailable locally. No CI workflow was triggered; the current four-platform builds and assembled JAR remain unverified.
 
-The focused follow-up adds regression coverage for worker restart/interruption, queue shutdown admission and draining, native device-index pinning/failover, throughput-weighted device selection, and worker-before-native shutdown ordering. See `ENGINEERING-VERIFICATION-REPORT.md` for the detailed test commands, implementation findings, readiness status, and remaining CI-only checks. Overall release approval remains pending.
+The focused follow-up adds regression coverage for worker restart/interruption, queue shutdown admission and draining, native device-index pinning/failover, throughput-weighted device selection, and worker-before-native shutdown ordering. See `ENGINEERING-VERIFICATION-REPORT.md` for the detailed test commands, implementation findings, readiness status, and remaining CI-only checks. At that stage, overall 2.0.0 release approval remained pending.
 
 ## Minecraft 26.4 compatibility update (Lumen Terrain 2.0.1)
 
@@ -247,11 +247,29 @@ The latest CMake build emitted existing unused JNI-parameter/`g_sink` warnings a
 
 The 26.4 compile exposed the Fabric `CHUNK_GENERATE` deprecation. It was not treated as cosmetic: the Fabric API source documents `CHUNK_LOAD` as its replacement. The observer/event registration was updated accordingly; the new test covers the non-generated load guard. The forced rebuild no longer emitted the Java deprecated-API note for `LTEServerEvents`.
 
-### Verification still pending
+### Final verification and remaining limitations
 
-- No Minecraft 26.4 server/world was launched in this environment. Build and compile checks confirm compile-time dependency/API compatibility, but live 26.4 generated-world behavior and parity have not been tested.
-- Run [48522337214](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/48522337214) completed successfully on `main` at `d5056c4065112f0e512de1d8d4cd2fb24f1c082a` for `windows-x86_64`, `linux-x86_64`, `linux-arm64`, and `macos-arm64`, including the cross-platform JAR assembly and strict verification. This verifies the preceding Minecraft 26.3 candidate only. The four 26.4 matrix builds/tests and exact four-native 2.0.1 JAR remain pending; this update has not been committed or pushed and no workflow was triggered.
-- Physical Windows Intel/NVIDIA, Linux ARM64, and macOS ARM64 hardware remains untested. Hosted CI validates builds/tests, not physical GPU drivers.
-- The historical world-comparison findings remain unchanged: exact vanilla parity is not established, and the reported misplaced-wood/tall-tree symptoms remain unexplained.
+### Final four-platform CI verification (2026-12-10)
 
-The current 26.4 implementation is locally buildable and test-passing, but cross-platform 26.4 verification and live-server testing remain outstanding. This is not a release approval.
+Commit [`b97bb5398de98358d2ded2dbc2e85c24867d0038`](https://github.com/Astryon-official/Lumen-Terrain/commit/b97bb5398de98358d2ded2dbc2e85c24867d0038) passed workflow [48653098222](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/48653098222). All matrix targets passed their runner-architecture check, CMake configuration/build, native CTest, and Java test steps:
+
+| Target | Native CTest | Java tests | Result |
+|---|---:|---:|---|
+| Windows x86-64 | 1/1 CPU-only test | 31/31 | PASS |
+| Linux x86-64 | 2/2 | 31/31 | PASS |
+| Linux ARM64 | 2/2 | 31/31 | PASS |
+| macOS ARM64 | 2/2 | 31/31 | PASS |
+
+The assembly job passed its Python verifier tests, built the runtime JAR, passed strict verification for exactly the four supported non-empty native resource paths, and uploaded `lumen-terrain-engine-2.0.1.jar`. The downloadable artifact is [here](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/48653098222/artifacts/16458324025); its SHA-256 is `91d875745f2166fb90ce0ed8691095c92525d81f0f097bed1cb7aa369b3d5cf2`. The downloaded artifact was independently run through `tools/verify_native_jar.py`, which passed with exactly the four required entries.
+
+The local strict verifier's earlier rejection remains expected for the local-only JAR, which has only Linux x86-64; the actual Actions artifact contains all four libraries. Windows CI runs the CPU-only CTest because hosted Windows lacks a guaranteed OpenCL runtime. Linux ARM64 and macOS CTest pass but do not imply physical GPU availability.
+
+### Remaining limitations and release assessment
+
+- **RELEASE APPROVED for Lumen Terrain 2.0.1's automated Minecraft 26.4 build/test/package requirements.** All four CI targets, Java tests, native tests, strict four-library JAR validation, and artifact upload passed.
+- No disposable Minecraft 26.4 server/world was available, so no live 26.4 runtime or generated-world behavior was tested. The existing test server/world was left untouched.
+- Physical Windows Intel/NVIDIA, Linux ARM64, and macOS ARM64 hardware remains untested. Hosted CI validates builds/tests, not physical GPU drivers. Java versions later than 25 are also unverified.
+- Exact vanilla terrain parity is not established. The reported misplaced-wood/tall-tree symptoms remain unreproduced and unexplained.
+- GitHub annotations warn that `actions/setup-java@v4` is deprecated and Node.js 20 actions are being forced to Node.js 24. These were non-fatal; the workflow passed. Plan a separate workflow maintenance update.
+
+The implementation was pushed to `main`; no manual workflow dispatch was used.

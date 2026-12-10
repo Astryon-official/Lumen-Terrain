@@ -44,10 +44,10 @@ These are the four targets configured in the native build and JAR assembly workf
 
 | Platform | Native artifact | Verification in this workspace |
 |---|---|---|
-| Windows x86-64 | DLL | 26.3 CI passed; 26.4 verification pending |
-| Linux x86-64 | .so | 26.4 local CMake/OpenCL and JNI smoke tests passed; 26.3 CI passed; 26.4 CI pending |
-| Linux ARM64 | .so | 26.3 CI passed; 26.4 verification pending |
-| macOS ARM64 | .dylib | 26.3 CI passed; 26.4 verification pending |
+| Windows x86-64 | DLL | 26.4 CI build, CPU CTest, and Java tests passed; physical GPU not tested |
+| Linux x86-64 | .so | 26.4 CI and local CMake/OpenCL/JNI smoke tests passed |
+| Linux ARM64 | .so | 26.4 CI build, CTest, and Java tests passed; physical hardware not tested |
+| macOS ARM64 | .dylib | 26.4 CI build, CTest, and Java tests passed; physical hardware not tested |
 
 Windows ARM64 and macOS x86-64 are not supported by the current native bundle. A server without a bundled native library or OpenCL device uses the Java CPU path.
 
@@ -115,7 +115,7 @@ Verification and limitations are recorded in `ENGINEERING-AUDIT.md`. The Java su
 
 Historical 26.3 server testing exercised the generated-chunk observer, CPU/GPU work distribution, and a birch forest area. Separate vanilla-only and LTE worlds used the same seed and settings. Their full saved chunk NBT did not match; repeated vanilla-only runs also differed, so exact vanilla parity is not established by the multi-run test. This is not a Minecraft 26.4 world-generation test. `tools/compare_generated_worlds.py` compares chunk NBT while ignoring only the per-chunk `LastUpdate` game-time field.
 
-Minecraft 26.4 adds Ice Caves and changes world-upgrade generation, data-pack/resource-pack formats, terrain vertex data, and the default graphics backend. LTE's observer consumes generated chunk height data and does not implement terrain generation or client rendering; no rendering/Vulkan code or terrain vertex data is used by this server-only mod. The 26.4 API compatibility build and Java tests pass locally, but the four-platform 26.4 CI matrix and a live 26.4 server/world test are still pending. No 26.4 vanilla-parity claim is made.
+Minecraft 26.4 adds Ice Caves and changes world-upgrade generation, data-pack/resource-pack formats, terrain vertex data, and the default graphics backend. LTE's observer consumes generated chunk height data and does not implement terrain generation or client rendering; no rendering/Vulkan code or terrain vertex data is used by this server-only mod. The 26.4 API compatibility build, Java tests, four-platform CI matrix, and strict four-native JAR verification passed. A live 26.4 server/world test was not performed, and no 26.4 vanilla-parity claim is made. See the [verified Actions run](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/48653098222) for the cross-platform JAR artifact.
 
 The local Java 25 JNI smoke test emitted the JVM's restricted-native-access warning for `System.load`; it completed successfully. Later Java runtime versions have not been verified and may require an explicit native-access launch option.
 
