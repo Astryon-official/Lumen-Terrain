@@ -1,7 +1,9 @@
 package com.astryon.lte.generation;
 
-import com.astryon.lte.benchmark.LTEBenchmark;
-import com.astryon.lte.chunk.ChunkQueue;
+import com.astryon.lte.chunk.ChunkState;
+import com.astryon.lte.chunk.ChunkTask;
+import com.astryon.lte.chunk.LTEChunkData;
+import com.astryon.lte.chunk.TerrainResult;
 import com.astryon.lte.compute.LumenChunkComputeData;
 import com.astryon.lte.core.Backend;
 import com.astryon.lte.gpu.DeviceScheduler;
@@ -14,127 +16,110 @@ public class LTETerrainGenerator {
     }
 
     /**
-     * Main LTE terrain generation entry point.
+     * Main LTE surface-analysis entry point.
      *
-     * Backend selection happens here.
-     *
-     * CPU:
-     *     TerrainProcessor.cpuProcess(...)
-     *
-     * GPU:
-     *     DeviceScheduler -> per-device native OpenCL dispatch with
-     *     automatic failover to other devices, then CPU.
+     * Standalone calls default to CPU. Queued work carries its assigned
+     * backend from HybridScheduler and is consumed by that backend's workers.
      */
-    public static void generate(
+    public static boolean generate(
             LumenChunkComputeData data
     ) {
+        return generate(data, null, Backend.CPU);
+    }
 
-        /*
-         * Backend resolution order:
-         *   1. config/lte.properties "backend" explicit override
-         *      ("gpu" / "cpu") - users can pin a backend.
-         *   2. "auto": benchmark selection + hybrid queue-pressure
-         *      routing (see below).
-         */
-        boolean gpuRequested =
-                switch (com.astryon.lte.config.LTEConfig.backend) {
-                    case "gpu" -> true;
-                    case "cpu" -> false;
-                    default -> LTEBenchmark.selectedBackend == Backend.GPU;
-                };
+    public static boolean generate(
+            LumenChunkComputeData data,
+            ChunkTask task
+    ) {
+        return generate(data, task,
+                task == null ? Backend.CPU : task.assignedBackend);
+    }
 
-
-        /*
-         * Hybrid routing (LTE 2.1): a single synchronized GPU dispatch
-         * costs ~30-60 us in transfer/sync overhead while the CPU path
-         * computes this chunk's 256 columns in well under a
-         * microsecond. When the queue is nearly drained, CPU is the
-         * lower-latency choice; under backlog the GPUs' throughput
-         * wins and they take over.
-         *
-         * Threshold: half of maxQueueSize (>= 8 chunks). Only applies
-         * in "auto" mode - explicit backend config is honored exactly.
-         */
-        if (gpuRequested && com.astryon.lte.config.LTEConfig.backend.equals(
-                com.astryon.lte.config.LTEConfig.BACKEND_AUTO)) {
-
-            int pressure = ChunkQueue.getSize();
-
-            int threshold =
-                    Math.max(8,
-                        com.astryon.lte.config.LTEConfig.maxQueueSize / 2);
-
-            gpuRequested = pressure >= threshold;
+    public static boolean generate(
+            LumenChunkComputeData data,
+            ChunkTask task,
+            Backend workerBackend) {
+        long started = System.nanoTime();
+        if (task != null) {
+            task.state = workerBackend == Backend.GPU
+                    ? ChunkState.PROCESSING_GPU : ChunkState.PROCESSING_CPU;
         }
-
-
-        boolean nativeReady =
-                LTENative.isLoaded()
-                && DeviceScheduler.isInitialized()
-                && DeviceScheduler.usableDeviceCount() > 0;
-
-        if (!nativeReady) {
-
-            /*
-             * Native core absent, no OpenCL device, or every device
-             * failed its benchmark - config cannot conjure a GPU.
-             */
-            if (gpuRequested
-                    && !"cpu".equals(
-                        com.astryon.lte.config.LTEConfig.backend)) {
-
-                System.out.println(
-                        "[LTE] GPU requested but no usable device "
-                        + "- using CPU");
-            }
-
-            gpuRequested = false;
-        }
-
-
-        long start = System.nanoTime();
 
         boolean gpuUsed = false;
-
-
-        if (gpuRequested) {
-
+        if (workerBackend == Backend.GPU
+                && LTENative.isLoaded()
+                && DeviceScheduler.isInitialized()
+                && DeviceScheduler.usableDeviceCount() > 0) {
             gpuUsed = generateGPU(data);
-
         } else {
-
-            generateCPU(data);
-
+            if (workerBackend == Backend.GPU) {
+                System.out.println("[LTE] Assigned GPU work to CPU fallback: "
+                        + "no usable OpenCL device");
+            }
+            generateCpuFallback(data);
         }
 
-
-        long elapsedNs = System.nanoTime() - start;
-
-
-        /*
-         * Feed monitoring with real per-chunk timings (lock-free).
-         */
-        com.astryon.lte.monitor.LTEStats.chunkCompleted(elapsedNs);
-
-        com.astryon.lte.monitor.LTEStats.recordBackend(gpuUsed);
-
+        // Direct calls used by small diagnostics/tests do not pass through a
+        // ChunkProcessor, so record their actual producer here.
+        if (task == null) {
+            com.astryon.lte.monitor.LTEStats.recordBackend(
+                    gpuUsed, System.nanoTime() - started);
+        }
+        return gpuUsed;
     }
 
 
     /**
-     * CPU terrain backend.
+     * CPU surface-analysis backend.
      */
-    private static void generateCPU(
+    public static void generateCpuFallback(
             LumenChunkComputeData data
     ) {
+        long started = System.nanoTime();
+        com.astryon.lte.monitor.LTEStats.cpuWorkStarted();
+        try {
+            TerrainProcessor.cpuProcess(data);
+        } finally {
+            com.astryon.lte.monitor.LTEStats.cpuWorkFinished(
+                    System.nanoTime() - started);
+        }
+    }
 
-        TerrainProcessor.cpuProcess(data);
+    /**
+     * Returns a worker result, falling back to the deterministic CPU path when
+     * the bounded queue rejected the task or asynchronous computation failed.
+     * This result is diagnostic data only. It is never committed to Minecraft
+     * world state; successful analysis may be recorded independently of chunk
+     * generation and completion tracking.
+     */
+    public static TerrainResult computeWithCpuFallback(
+            LTEChunkData input,
+            ChunkTask task
+    ) {
+        if (task == null) {
+            return computeCpuResult(input);
+        }
 
+        try {
+            return task.result().join();
+        } catch (RuntimeException computeFailure) {
+            System.err.println("[LTE] Worker computation failed; retrying on CPU for "
+                    + input.x + ", " + input.z + ": " + computeFailure);
+            return computeCpuResult(input);
+        }
+    }
+
+    private static TerrainResult computeCpuResult(LTEChunkData input) {
+        LumenChunkComputeData computeData = new LumenChunkComputeData(input);
+        generateCpuFallback(computeData);
+        com.astryon.lte.monitor.LTEStats.recordBackend(false, 0L);
+        return new TerrainResult(input.x, input.z,
+                computeData.surfaceGradient, false);
     }
 
 
     /**
-     * GPU terrain backend.
+     * GPU surface-analysis backend.
      *
      * Dispatches to one healthy device via the scheduler; on failure
      * the scheduler has already rotated through every usable device,
@@ -150,15 +135,15 @@ public class LTETerrainGenerator {
         try {
 
             /*
-             * Write straight into the chunk's output buffer - no
-             * temporary allocation, no second copy.
+             * Write into the detached diagnostics buffer. It is not a
+             * Minecraft chunk buffer and is never committed to world state.
              */
             boolean gpuDone =
                     DeviceScheduler.processWithFailover(
                             data.chunkX,
                             data.chunkZ,
                             data.heightmap,
-                            data.heightModification
+                            data.surfaceGradient
                     );
 
             if (!gpuDone) {
@@ -171,10 +156,7 @@ public class LTETerrainGenerator {
 
         } catch (Throwable e) {
 
-            /*
-             * The native/JNI layer threw something unexpected - never
-             * let it reach the server's world-gen thread.
-             */
+            /* A native/JNI failure must stay inside LTE's worker path. */
             System.out.println(
                     "[LTE] GPU dispatch error (falling back to CPU): "
                             + e.getMessage()

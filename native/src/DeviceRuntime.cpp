@@ -30,7 +30,7 @@ struct DeviceState
     cl_program program = nullptr;
     cl_kernel kernel = nullptr;
     cl_mem heightBuffer = nullptr;   // int[256] read-only
-    cl_mem outputBuffer = nullptr;   // float[256] write-only
+    cl_mem outputBuffer = nullptr;   // cl_long[256] write-only exact gradients
 
     bool ready = false;       // resources created successfully
     bool enabled = true;      // config escape hatch
@@ -277,7 +277,7 @@ bool BuildResources(DeviceState& dev, int deviceIndex)
         clCreateBuffer(
             dev.context,
             CL_MEM_WRITE_ONLY,
-            sizeof(float) * TerrainAlgorithm::COLUMN_COUNT,
+            sizeof(cl_long) * TerrainAlgorithm::COLUMN_COUNT,
             nullptr,
             &result);
 
@@ -659,10 +659,10 @@ bool DeviceRuntime::ProcessTerrain(
     }
 
     /*
-     * Blocking read doubles as the sync point. Kernel writes fp32;
-     * the host converts to the double API contract.
+     * Blocking read doubles as the sync point. The integer kernel output
+     * preserves exact differences for every pair of int height samples.
      */
-    float floatOutput[TerrainAlgorithm::COLUMN_COUNT];
+    cl_long gradientOutput[TerrainAlgorithm::COLUMN_COUNT];
 
     result =
         clEnqueueReadBuffer(
@@ -670,8 +670,8 @@ bool DeviceRuntime::ProcessTerrain(
             dev.outputBuffer,
             CL_TRUE,
             0,
-            sizeof(float) * TerrainAlgorithm::COLUMN_COUNT,
-            floatOutput,
+            sizeof(cl_long) * TerrainAlgorithm::COLUMN_COUNT,
+            gradientOutput,
             0, nullptr, nullptr);
 
     if (result != CL_SUCCESS)
@@ -686,7 +686,7 @@ bool DeviceRuntime::ProcessTerrain(
 
     for (int i = 0; i < TerrainAlgorithm::COLUMN_COUNT; ++i)
     {
-        output[i] = static_cast<double>(floatOutput[i]);
+        output[i] = static_cast<double>(gradientOutput[i]);
     }
 
     return true;
@@ -767,12 +767,12 @@ long DeviceRuntime::RunBenchmark(int deviceIndex)
             return false;
         }
 
-        float localOut[TerrainAlgorithm::COLUMN_COUNT];
+        cl_long localOut[TerrainAlgorithm::COLUMN_COUNT];
 
         r =
             clEnqueueReadBuffer(
                 dev.queue, dev.outputBuffer, CL_TRUE, 0,
-                sizeof(float) * TerrainAlgorithm::COLUMN_COUNT,
+                sizeof(cl_long) * TerrainAlgorithm::COLUMN_COUNT,
                 localOut, 0, nullptr, nullptr);
 
         if (r != CL_SUCCESS)

@@ -7,9 +7,9 @@ import com.astryon.lte.core.HardwareProfile;
 import com.astryon.lte.core.HardwareProfileManager;
 
 /*
- * Hardware benchmark + backend selection.
+ * Hardware benchmark for hybrid CPU/GPU work distribution.
  *
- * Both benchmarks run the IDENTICAL terrain workload natively
+ * Both benchmarks run the IDENTICAL read-only surface-analysis workload natively
  * (CPU reference vs OpenCL), so scores are directly comparable on
  * any machine. Results are cached per GPU device name; a hardware
  * change invalidates the cache automatically.
@@ -54,7 +54,7 @@ public class LTEBenchmark {
             );
 
             System.out.println(
-                "[LTE] Backend: "
+                "[LTE] Legacy single-backend preference (not runtime routing): "
                 + selectedBackend
             );
 
@@ -123,7 +123,7 @@ public class LTEBenchmark {
 
 
         System.out.println(
-            "[LTE] Benchmark complete"
+            "[LTE] Hybrid benchmark profile complete"
         );
     }
 }

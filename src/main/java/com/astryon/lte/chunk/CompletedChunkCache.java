@@ -1,17 +1,19 @@
 package com.astryon.lte.chunk;
 
 import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /*
- * Tracks completed chunks so world-gen does not re-submit them.
+ * Tracks chunks whose read-only LTE surface analysis completed.
  *
- * LTE 2.1: bounded FIFO eviction. The 2.0 implementation grew one
- * entry per processed chunk for the lifetime of the server. Capacity
- * is maxQueueSize * 8 (default 4096) - far beyond any realistic
- * in-flight window, but strictly bounded.
+ * Coordinate-only legacy callers use bounded FIFO eviction. Generated
+ * chunks use weak identities so dimensions cannot collide and
+ * collected chunks do not remain retained for the lifetime of the server.
  *
- * Packed long keys: no allocation on the query path.
+ * Packed coordinate keys avoid allocation in legacy coordinate queries.
  */
 public class CompletedChunkCache {
 
@@ -24,6 +26,10 @@ public class CompletedChunkCache {
 
     /** FIFO order for eviction; touched only by mark/remove paths. */
     private static final ArrayDeque<Long> ORDER = new ArrayDeque<>();
+
+    /** Exact chunk instances prevent coordinate collisions across dimensions. */
+    private static final Map<Object, Boolean> completedInstances =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
 
     private static long key(int x, int z) {
@@ -48,6 +54,14 @@ public class CompletedChunkCache {
                 }
             }
         }
+    }
+
+    public static void markCompleted(Object chunkIdentity) {
+        completedInstances.put(chunkIdentity, Boolean.TRUE);
+    }
+
+    public static boolean isCompleted(Object chunkIdentity) {
+        return completedInstances.containsKey(chunkIdentity);
     }
 
 

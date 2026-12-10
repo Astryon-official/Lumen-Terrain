@@ -3,10 +3,12 @@ package com.astryon.lte.chunk;
 public enum ChunkState {
 
     QUEUED,
-    PREDICTED,
+    ANALYZING,
     PREPARING_CPU,
     PROCESSING_CPU,
     PROCESSING_GPU,
-    COMPLETE
+    COMPUTED,
+    COMPLETE,
+    FAILED
 
 }

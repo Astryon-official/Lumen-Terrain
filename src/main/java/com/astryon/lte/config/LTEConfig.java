@@ -11,15 +11,14 @@ import java.util.Properties;
 /*
  * LTE runtime configuration (config/lte.properties).
  *
- * Defaults keep the engine conservative; the benchmark decides the
- * backend unless gpuEnabled is explicitly overridden here.
+ * CPU and GPU queues run together when compatible devices exist.
  */
 public class LTEConfig {
 
     /** Sentinel for benchmark-driven backend selection. */
     public static final String BACKEND_AUTO = "auto";
 
-    /** Force backend selection: "auto" (benchmark), "gpu", "cpu". */
+    /** "auto" balances both queues; "gpu" gives GPU work priority; "cpu" disables GPU tasks. */
     public static String backend = BACKEND_AUTO;
 
     /** Hard cap on queued chunks. */
@@ -39,9 +38,7 @@ public class LTEConfig {
      */
 
     /**
-     * "auto" (benchmark-weighted rotation across all healthy devices)
-     * or a specific device index ("0", "1", ...) to pin all GPU work
-     * to one device.
+     * "auto" rotates across healthy devices or a device index ("0", "1", ...).
      */
     public static String gpuDevice = "auto";
 
@@ -53,10 +50,9 @@ public class LTEConfig {
     public static boolean allowSlowDevices = true;
 
     /**
-     * Number of LTE worker threads draining the chunk queue.
+     * Number of CPU workers. One GPU worker is added per schedulable device.
      * "auto" resolves to min(4, max(1, cores / 4)) - enough parallelism
-     * to keep every GPU busy and use spare CPU cores without stealing
-     * significant time from the Minecraft server itself.
+     * to retain CPU analysis capacity alongside GPU workers.
      */
     public static String workerThreads = "auto";
 
@@ -136,13 +132,13 @@ public class LTEConfig {
                      new FileWriter(FILE)) {
 
                 out.write("# Lumen Terrain Engine configuration\n");
-                out.write("# backend = auto | gpu | cpu\n");
+                out.write("# backend = auto (hybrid) | gpu (GPU-preferred hybrid) | cpu (CPU-only)\n");
                 out.write("backend=" + backend + "\n");
                 out.write("# gpuDevice = auto | <device index>\n");
                 out.write("gpuDevice=" + gpuDevice + "\n");
                 out.write("# allow slow GPUs to participate (2.1 multi-GPU)\n");
                 out.write("allowSlowDevices=" + allowSlowDevices + "\n");
-                out.write("# LTE worker threads: auto | <count>\n");
+                out.write("# LTE CPU workers: auto | <count>; GPU workers are added per device\n");
                 out.write("workerThreads=" + workerThreads + "\n");
                 out.write("maxQueueSize=" + maxQueueSize + "\n");
                 out.write("verbose=" + verbose + "\n");

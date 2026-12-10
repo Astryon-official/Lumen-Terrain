@@ -139,9 +139,9 @@ public final class LTENative {
     public static native long benchmarkDevice(int index);
 
     /**
-     * Process a chunk on a SPECIFIC device.
+     * Analyze a detached 16x16 height snapshot on a SPECIFIC device.
      *
-     * Returns null on any failure - the scheduler then retries on
+     * Returns the read-only per-column L1 gradient, or null on failure - the scheduler then retries on
      * another device or falls back to CPU. Never throws.
      */
     public static native double[] gpuProcessTerrain(

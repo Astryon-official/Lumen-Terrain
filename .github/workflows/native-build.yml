@@ -6,10 +6,29 @@ on:
     branches: [ main ]
     paths:
       - 'native/**'
+      - 'src/**'
+      - 'build.gradle'
+      - 'gradle.properties'
+      - 'settings.gradle'
+      - 'gradle/**'
+      - 'tools/verify_native_jar.py'
+      - 'tools/tests/**'
+      - 'README.md'
+      - 'ENGINEERING-AUDIT.md'
       - '.github/workflows/native-build.yml'
   pull_request:
     paths:
       - 'native/**'
+      - 'src/**'
+      - 'build.gradle'
+      - 'gradle.properties'
+      - 'settings.gradle'
+      - 'gradle/**'
+      - 'tools/verify_native_jar.py'
+      - 'tools/tests/**'
+      - 'README.md'
+      - 'ENGINEERING-AUDIT.md'
+      - '.github/workflows/native-build.yml'
 
 jobs:
   build-native:
@@ -20,22 +39,20 @@ jobs:
       matrix:
         include:
           - id: windows-x86_64
-            os: windows-latest
+            os: windows-2025
+            runner_arch: X64
             java: '25'
-          # Free hosted ARM64 Windows runner (public repos).
-          # Temurin publishes no JDK 25 here yet; the native build only
-          # needs arch-correct JNI headers, so any modern JDK works.
-          - id: windows-arm64
-            os: windows-11-arm
-            java: '23'
           - id: linux-x86_64
-            os: ubuntu-latest
+            os: ubuntu-24.04
+            runner_arch: X64
             java: '25'
           - id: linux-arm64
             os: ubuntu-24.04-arm
+            runner_arch: ARM64
             java: '25'
           - id: macos-arm64
-            os: macos-latest          # Apple Silicon hosted
+            os: macos-15              # GitHub-hosted Apple Silicon
+            runner_arch: ARM64
             java: '25'
 
     steps:
@@ -45,58 +62,91 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
+          cache: gradle
 
       - name: Install OpenCL development files (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ocl-icd-opencl-dev opencl-headers
+          sudo apt-get install -y ocl-icd-opencl-dev
+        shell: bash
+
+      - name: Verify runner architecture
+        run: |
+          echo "Target: ${{ matrix.id }} / runner: $RUNNER_OS $RUNNER_ARCH / $(uname -m)"
+          test "$RUNNER_ARCH" = "${{ matrix.runner_arch }}"
+        shell: bash
 
       - name: Configure (CMake)
-        run: >
-          cmake -S native -B native/ci-build
-          -DCMAKE_BUILD_TYPE=Release
-          -DLTE_JAVA_HOME=$JAVA_HOME
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmake -S native -B native/ci-build -A x64 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DLTE_JAVA_HOME="$JAVA_HOME"
+          else
+            cmake -S native -B native/ci-build \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DLTE_JAVA_HOME="$JAVA_HOME"
+          fi
+        shell: bash
 
       - name: Build
         run: cmake --build native/ci-build --config Release --parallel
+        shell: bash
 
-      # Hosted runners have no GPU/ICD: CPU-path assertions still run,
-      # GPU assertions are expected to report unavailable there.
-      - name: Smoke test (CPU path)
-        continue-on-error: true
-        run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            ./native/ci-build/Release/LTE_Test.exe || true
-          else
-            ./native/ci-build/LTE_Test || true
-          fi
-
-      - name: Stage binary
+      - name: Stage native binary for inspection
         shell: bash
         run: |
-          mkdir -p native/artifacts/${{ matrix.id }}
+          mkdir -p native/ci-artifacts/${{ matrix.id }}
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp native/ci-build/Release/LumenTerrainEngine.dll \
-               native/artifacts/${{ matrix.id }}/LumenTerrainEngine.dll
+               native/ci-artifacts/${{ matrix.id }}/LumenTerrainEngine.dll
           elif [ "$RUNNER_OS" = "macOS" ]; then
             cp native/ci-build/libLumenTerrainEngine.dylib \
-               native/artifacts/${{ matrix.id }}/LumenTerrainEngine.dylib
+               native/ci-artifacts/${{ matrix.id }}/LumenTerrainEngine.dylib
           else
             cp native/ci-build/libLumenTerrainEngine.so \
-               native/artifacts/${{ matrix.id }}/LumenTerrainEngine.so
+               native/ci-artifacts/${{ matrix.id }}/LumenTerrainEngine.so
           fi
 
+      # Publish the built binary even if later tests fail. The job result
+      # remains failed and the dependent JAR assembly will not run.
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.id }}
-          path: native/artifacts/${{ matrix.id }}/
+          path: native/ci-artifacts/${{ matrix.id }}/
           if-no-files-found: error
+          retention-days: 14
+
+      # Every runner executes the isolated native CPU test. Linux and macOS
+      # also execute the full native harness; the OpenCL loader is supplied
+      # by the Linux package or macOS framework, but a physical GPU is not
+      # expected on hosted runners.
+      - name: Native tests
+        shell: bash
+        run: |
+          ctest --test-dir native/ci-build --build-config Release --output-on-failure
+
+      - name: Java tests
+        shell: bash
+        run: ./gradlew test --console=plain --no-daemon
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ matrix.id }}
+          path: |
+            build/test-results/test/
+            build/reports/tests/test/
+            native/ci-build/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 14
 
   assemble-jar:
     name: Assemble cross-platform mod JAR
     needs: build-native
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -104,40 +154,51 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+          cache: gradle
 
       - name: Download all native binaries
         uses: actions/download-artifact@v4
         with:
           pattern: native-*
-          path: native/artifacts
+          path: native/ci-artifacts
           merge-multiple: false
 
-      # download-artifact creates native-artifacts/<artifact-name>/...
-      # normalize into native/artifacts/<platform-id>/LumenTerrainEngine.<ext>
+      # download-artifact creates native/ci-artifacts/<artifact-name>/...
+      # normalize into the layout consumed by Gradle, without relying on any
+      # local or pre-existing native/artifacts contents.
       - name: Normalize artifact layout
         run: |
-          ls -la native/artifacts
-          for d in native/artifacts/native-*/; do
+          ls -la native/ci-artifacts
+          for d in native/ci-artifacts/native-*/; do
             id="$(basename "$d")"
             id="${id#native-}"
             mkdir -p "native/artifacts/${id}"
             cp "${d}"/* "native/artifacts/${id}/"
           done
-          rm -rf native/artifacts/native-*
+          rm -rf native/ci-artifacts/native-*
           find native/artifacts -type f
 
+      - name: Test JAR verifier
+        run: python3 -m unittest discover -s tools/tests -p 'test_*.py' -v
+
       - name: Build mod JAR (bundles all platforms)
-        run: ./gradlew build -x check --console=plain --no-daemon
+        run: ./gradlew build --console=plain --no-daemon
 
       - name: Verify bundled natives in JAR
+        id: verify-jar
         run: |
-          jar=$(ls build/libs/*.jar | grep -v sources | head -n1)
-          echo "JAR: $jar"
-          unzip -l "$jar" | grep -E 'native/(windows|linux|macos)-(x86_64|arm64)/' || {
-            echo "ERROR: no native binaries bundled"; exit 1; }
-          echo "Platform bundles found: $(unzip -l "$jar" | grep -cE 'native/(windows|linux|macos)-(x86_64|arm64)/(lib)?LumenTerrainEngine')"
+          mapfile -t jars < <(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-sources.jar' | sort)
+          if [ "${#jars[@]}" -ne 1 ]; then
+            echo "Expected exactly one runtime JAR, found ${#jars[@]}" >&2
+            printf '%s\n' "${jars[@]}" >&2
+            exit 1
+          fi
+          python3 tools/verify_native_jar.py "${jars[0]}"
+          echo "jar_path=${jars[0]}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
           name: lumen-terrain-engine-cross-platform
-          path: build/libs/*.jar
+          path: ${{ steps.verify-jar.outputs.jar_path }}
+          if-no-files-found: error
+          retention-days: 14

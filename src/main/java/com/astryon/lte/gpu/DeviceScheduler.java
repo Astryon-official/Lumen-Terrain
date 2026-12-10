@@ -11,10 +11,10 @@ import com.astryon.lte.monitor.DeviceTelemetry;
  * Multi-GPU work scheduler (LTE 2.1).
  *
  * Owns the device table and all dispatch decisions:
- *   - Round-robin across healthy devices (fair utilization).
- *   - Weighted by per-device benchmark score when scores differ
- *     significantly (>= 25% gap), so an RTX 2050 + Intel iGPU pair
- *     doesn't send 50% of chunks to the iGPU.
+ *   - Smooth weighted rotation across healthy devices using measured
+ *     per-device benchmark throughput.
+ *   - Optional exclusion of devices at least 25% below the fastest
+ *     usable device when allowSlowDevices is disabled.
  *   - Automatic failover: null from one device -> try next -> CPU.
  *   - Health tracking with cooldown so a broken device is retried at
  *     most once per cooldown window instead of every chunk.
@@ -26,6 +26,13 @@ import com.astryon.lte.monitor.DeviceTelemetry;
 public final class DeviceScheduler {
 
     private DeviceScheduler() {
+    }
+
+    record DeviceCandidate(int nativeIndex, String name, long benchmarkScore) {}
+
+    @FunctionalInterface
+    interface DeviceProcessor {
+        double[] process(int deviceIndex, int x, int z, int[] heightmap);
     }
 
     /** Retry cadence for unhealthy devices, milliseconds. */
@@ -63,6 +70,7 @@ public final class DeviceScheduler {
 
     private static volatile Slot[] slots = new Slot[0];
     private static volatile long[] weights = new long[0];
+    private static volatile double[] schedulingCredits = new double[0];
 
     /**
      * When config gpuDevice=N is set, all GPU work goes to device N
@@ -92,6 +100,7 @@ public final class DeviceScheduler {
     private static volatile long lastStatusMs = 0L;
 
     private static volatile boolean initialized = false;
+    private static volatile long initializedAtNanos = System.nanoTime();
 
     /**
      * Builds the device table after LTENative.load(). Safe to call
@@ -103,13 +112,13 @@ public final class DeviceScheduler {
             slots = new Slot[0];
             weights = new long[0];
             initialized = true;
+            initializedAtNanos = System.nanoTime();
             System.out.println("[LTE] No OpenCL devices - CPU-only mode");
             return;
         }
 
         int count = LTENative.getDeviceCount();
-        List<Slot> list = new ArrayList<>(count);
-        long[] w = new long[count];
+        List<DeviceCandidate> candidates = new ArrayList<>(count);
 
         for (int i = 0; i < count; i++) {
 
@@ -130,8 +139,6 @@ public final class DeviceScheduler {
                 System.out.println(
                         "[LTE] Benchmark failed for " + name
                                 + " - excluded from GPU scheduling");
-                list.add(new Slot(i, name));
-                w[i] = 0;
                 continue;
             }
 
@@ -147,45 +154,66 @@ public final class DeviceScheduler {
                 continue;
             }
 
-            Slot s = new Slot(i, name);
-            list.add(s);
-            w[i] = score;
-
+            candidates.add(new DeviceCandidate(i, name, score));
             System.out.println("[LTE] GPU ready: " + name
                     + " (" + score + " chunks/s)");
         }
 
-        slots = list.toArray(new Slot[0]);
-        weights = w;
+        configureDevices(candidates, count,
+                com.astryon.lte.config.LTEConfig.gpuDevice,
+                com.astryon.lte.config.LTEConfig.allowSlowDevices);
+        initialized = true;
+        initializedAtNanos = System.nanoTime();
+    }
 
+    private static void configureDevices(
+            List<DeviceCandidate> candidates,
+            int nativeDeviceCount,
+            String configuredPin,
+            boolean allowSlowDevices) {
+        List<Slot> configuredSlots = new ArrayList<>(candidates.size());
+        long[] configuredWeights = new long[nativeDeviceCount];
+        for (DeviceCandidate candidate : candidates) {
+            if (candidate.nativeIndex() < 0
+                    || candidate.nativeIndex() >= nativeDeviceCount
+                    || candidate.benchmarkScore() <= 0) {
+                continue;
+            }
+            configuredSlots.add(new Slot(candidate.nativeIndex(), candidate.name()));
+            configuredWeights[candidate.nativeIndex()] = candidate.benchmarkScore();
+        }
+
+        slots = configuredSlots.toArray(new Slot[0]);
+        weights = configuredWeights;
+        schedulingCredits = new double[nativeDeviceCount];
         DeviceTelemetry.ensureSize(slots.length);
 
-        /*
-         * Config-driven scheduling policy.
-         */
-        String pin = com.astryon.lte.config.LTEConfig.gpuDevice;
         pinnedDevice = -1;
-
-        if (pin != null && !pin.isBlank() && !"auto".equalsIgnoreCase(pin)) {
+        if (configuredPin != null && !configuredPin.isBlank()
+                && !"auto".equalsIgnoreCase(configuredPin)) {
             try {
-                int idx = Integer.parseInt(pin.trim());
-                if (idx >= 0 && idx < slots.length) {
-                    pinnedDevice = slots[idx].index;
-                    System.out.println("[LTE] GPU work pinned to device " + idx);
+                int nativeIndex = Integer.parseInt(configuredPin.trim());
+                boolean available = false;
+                for (Slot slot : slots) {
+                    if (slot.index == nativeIndex) {
+                        available = true;
+                        break;
+                    }
+                }
+                if (available) {
+                    pinnedDevice = nativeIndex;
+                    System.out.println("[LTE] GPU work pinned to device " + nativeIndex);
                 } else {
-                    System.out.println("[LTE] gpuDevice=" + pin
-                            + " out of range - rotating across all devices");
+                    System.out.println("[LTE] gpuDevice=" + configuredPin
+                            + " is not schedulable - rotating across usable devices");
                 }
             } catch (NumberFormatException e) {
-                System.out.println("[LTE] Invalid gpuDevice='" + pin
+                System.out.println("[LTE] Invalid gpuDevice='" + configuredPin
                         + "' - rotating across all devices");
             }
         }
-
-        weightedRotation =
-                com.astryon.lte.config.LTEConfig.allowSlowDevices;
-
-        initialized = true;
+        weightedRotation = allowSlowDevices;
+        CURSOR.set(0);
     }
 
     public static boolean isInitialized() {
@@ -202,6 +230,53 @@ public final class DeviceScheduler {
             }
         }
         return n;
+    }
+
+    public static long aggregateScore() {
+        long total = 0;
+        Slot[] snapshot = slots;
+        long[] scoreSnapshot = weights;
+        for (Slot slot : snapshot) {
+            if (slot.usable && slot.index < scoreSnapshot.length) {
+                total += Math.max(0L, scoreSnapshot[slot.index]);
+            }
+        }
+        return total;
+    }
+
+    public static int activeDeviceCount() {
+        int active = 0;
+        for (Slot slot : slots) if (slot.busy.get()) active++;
+        return active;
+    }
+
+    public static String telemetrySnapshot() {
+        Slot[] snapshot = slots;
+        if (snapshot.length == 0) return "gpu-devices=none";
+        double elapsed = Math.max(1.0,
+                (System.nanoTime() - initializedAtNanos) / 1_000_000_000.0);
+        StringBuilder result = new StringBuilder("gpu-device-telemetry=[");
+        for (int i = 0; i < snapshot.length; i++) {
+            Slot slot = snapshot[i];
+            if (i > 0) result.append(';');
+            long busy = DeviceTelemetry.busyNanos(i);
+            long dispatches = DeviceTelemetry.dispatchCount(i);
+            double throughput = busy == 0 ? 0
+                    : dispatches * 1_000_000_000.0 / busy;
+            double averageDispatchMs = dispatches == 0 ? 0
+                    : busy / (double) dispatches / 1_000_000.0;
+            double utilization = Math.min(100.0, busy / (elapsed * 1_000_000_000.0) * 100.0);
+            result.append("dev").append(slot.index).append(':').append(slot.name)
+                    .append("{active=").append(slot.busy.get())
+                    .append(",util=").append(utilization).append('%')
+                    .append(",dispatches=").append(dispatches)
+                    .append(",failures=").append(DeviceTelemetry.failureCount(i))
+                    .append(",throughput=").append(throughput).append("/s")
+                    .append(",avg-dispatch=").append(averageDispatchMs).append("ms")
+                    .append(",score=").append(slot.index < weights.length ? weights[slot.index] : 0)
+                    .append('}');
+        }
+        return result.append(']').toString();
     }
 
     /**
@@ -225,21 +300,23 @@ public final class DeviceScheduler {
     }
 
     /**
-     * Full pipeline execution with automatic failover:
-     * top-tier devices -> slower devices -> CPU fallback.
-     *
-     * Dispatch order:
-     *   Pass 1: usable devices within the performance tier, tried
-     *           heaviest-weight-first (round-robin among equals).
-     *   Pass 2: remaining usable devices regardless of tier - only
-     *           reached when every top-tier attempt failed, or when
-     *           allowSlowDevices=false, never.
+     * Full pipeline execution with throughput-weighted device selection
+     * and failover to other eligible devices before CPU fallback.
      *
      * Returns true when a GPU produced the result, false when CPU did.
      */
     public static boolean processWithFailover(
             int x, int z, int[] heightmap,
             double[] output
+    ) {
+        return processWithFailover(x, z, heightmap, output,
+                LTENative::gpuProcessTerrain);
+    }
+
+    static boolean processWithFailover(
+            int x, int z, int[] heightmap,
+            double[] output,
+            DeviceProcessor processor
     ) {
         Slot[] snapshot = slots;
         int n = snapshot.length;
@@ -269,7 +346,7 @@ public final class DeviceScheduler {
                 DeviceTelemetry.GPU_TO_CPU_FAILOVERS.incrementAndGet();
                 return false;
             }
-            boolean ok = dispatchTo(pinned, x, z, heightmap, output);
+            boolean ok = dispatchTo(pinned, x, z, heightmap, output, processor);
             pinned.busy.set(false);
             if (!ok) {
                 DeviceTelemetry.GPU_TO_CPU_FAILOVERS.incrementAndGet();
@@ -277,86 +354,95 @@ public final class DeviceScheduler {
             return ok;
         }
 
-        long best = 0;
-        for (long v : weights) {
-            if (v > best)
-                best = v;
-        }
-        final long tierThreshold =
-                (long) (best / WEIGHT_GAP);
-
-        /*
-         * Candidates sorted heaviest-first; ties broken by rotation so
-         * equal devices share load over time.
-         */
-        Integer[] order = new Integer[n];
-        for (int i = 0; i < n; i++) {
-            order[i] = i;
-        }
-        final long rotSeed =
-                Math.floorMod(CURSOR.getAndIncrement(), n);
-
-        java.util.Arrays.sort(order, (a, b) -> {
-            long wa = weights[snapshot[a].index];
-            long wb = weights[snapshot[b].index];
-            if (wa != wb) {
-                return Long.compare(wb, wa);   // heavier first
-            }
-            return Long.compare(
-                    Math.floorMod(a - rotSeed, n),
-                    Math.floorMod(b - rotSeed, n));
-        });
-
         long now = System.nanoTime();
+        Integer[] order = weightedDeviceOrder(snapshot, now);
+        if (order.length == 0) {
+            DeviceTelemetry.GPU_TO_CPU_FAILOVERS.incrementAndGet();
+            return false;
+        }
 
-        // Pass 1: top tier.
+        long best = 0;
+        for (Slot slot : snapshot) {
+            if (slot.usable && weights[slot.index] > best) {
+                best = weights[slot.index];
+            }
+        }
+        long tierThreshold = (long) (best / WEIGHT_GAP);
+
         for (Integer idx : order) {
             Slot s = snapshot[idx];
             if (!tryAcquire(s, now)) {
                 continue;
             }
-            boolean ok = false;
-            if (weights[s.index] >= tierThreshold) {
-                ok = dispatchTo(s, x, z, heightmap, output);
+            boolean ok;
+            try {
+                ok = dispatchTo(s, x, z, heightmap, output, processor);
+            } finally {
+                s.busy.set(false);
             }
-            s.busy.set(false);
             if (ok) {
+                if (weights[s.index] < tierThreshold) {
+                    DeviceTelemetry.OVERFLOW_DISPATCHES.incrementAndGet();
+                }
                 return true;
             }
             now = System.nanoTime();   // cooldown may have been set
         }
 
-        // Pass 2: slower devices as overflow/failover.
-        if (!weightedRotation) {
-            DeviceTelemetry.GPU_TO_CPU_FAILOVERS.incrementAndGet();
-            return false;
-        }
-
-        for (Integer idx : order) {
-            Slot s = snapshot[idx];
-            if (!tryAcquire(s, now)) {
-                continue;
-            }
-            boolean ok = false;
-            if (weights[s.index] < tierThreshold) {
-                ok = dispatchTo(s, x, z, heightmap, output);
-            }
-            s.busy.set(false);
-            if (ok) {
-                DeviceTelemetry.OVERFLOW_DISPATCHES.incrementAndGet();
-                return true;
-            }
-            now = System.nanoTime();
-        }
-
-        /*
-         * Every usable GPU failed this chunk - CPU takes it.
-         */
-        DeviceTelemetry.OVERFLOW_DISPATCHES.incrementAndGet();
         DeviceTelemetry.GPU_TO_CPU_FAILOVERS.incrementAndGet();
         LAST_ACTIVITY_NS.set(System.nanoTime());
 
         return false;
+    }
+
+    private static synchronized Integer[] weightedDeviceOrder(
+            Slot[] snapshot, long nowNanos) {
+        List<Integer> eligible = new ArrayList<>();
+        long best = 0;
+        for (int i = 0; i < snapshot.length; i++) {
+            Slot slot = snapshot[i];
+            if ((slot.usable || nowNanos >= slot.retryAtNanos)
+                    && weights[slot.index] > 0) {
+                eligible.add(i);
+                best = Math.max(best, weights[slot.index]);
+            }
+        }
+        if (eligible.isEmpty()) {
+            return new Integer[0];
+        }
+
+        long tierThreshold = (long) (best / WEIGHT_GAP);
+        if (!weightedRotation) {
+            eligible.removeIf(i -> weights[snapshot[i].index] < tierThreshold);
+        }
+        if (eligible.isEmpty()) {
+            return new Integer[0];
+        }
+
+        double totalWeight = 0;
+        for (int slotPosition : eligible) {
+            long weight = weights[snapshot[slotPosition].index];
+            schedulingCredits[snapshot[slotPosition].index] += weight;
+            totalWeight += weight;
+        }
+
+        long rotationSeed = CURSOR.getAndIncrement();
+        eligible.sort((left, right) -> {
+            double leftCredit = schedulingCredits[snapshot[left].index];
+            double rightCredit = schedulingCredits[snapshot[right].index];
+            int byCredit = Double.compare(rightCredit, leftCredit);
+            if (byCredit != 0) {
+                return byCredit;
+            }
+            return Long.compare(
+                    Math.floorMod(left - rotationSeed, snapshot.length),
+                    Math.floorMod(right - rotationSeed, snapshot.length));
+        });
+
+        int selected = eligible.remove(0);
+        schedulingCredits[snapshot[selected].index] -= totalWeight;
+        eligible.add(0, selected);
+        return eligible.toArray(new Integer[0]);
     }
 
     /**
@@ -379,18 +465,22 @@ public final class DeviceScheduler {
             Slot s,
             int x, int z,
             int[] heightmap,
-            double[] output
+            double[] output,
+            DeviceProcessor processor
     ) {
         int deviceIndex = s.index;
+        long started = System.nanoTime();
+        com.astryon.lte.monitor.LTEStats.gpuWorkStarted();
 
         try {
-            double[] result = LTENative.gpuProcessTerrain(
-                    x, z, deviceIndex, heightmap);
+            double[] result = processor.process(
+                    deviceIndex, x, z, heightmap);
 
             if (result != null && result.length == 256) {
                 System.arraycopy(result, 0, output, 0, 256);
                 report(deviceIndex, true);
-                DeviceTelemetry.recordDispatch(slotIndexOf(s), true);
+                DeviceTelemetry.recordDispatch(slotIndexOf(s), true,
+                        System.nanoTime() - started);
                 LAST_ACTIVITY_NS.set(System.nanoTime());
                 maybeLogStatus();
                 return true;
@@ -403,7 +493,8 @@ public final class DeviceScheduler {
 
         report(deviceIndex, false);
 
-        DeviceTelemetry.recordDispatch(slotIndexOf(s), false);
+        DeviceTelemetry.recordDispatch(slotIndexOf(s), false,
+                System.nanoTime() - started);
         System.out.println("[LTE] GPU dispatch failed on device "
                 + deviceIndex + " - cooling down "
                 + (COOLDOWN_MS / 1000) + "s");
@@ -501,5 +592,27 @@ public final class DeviceScheduler {
             return "?";
         }
         return snapshot[slot].name;
+    }
+
+    static void configureForTests(
+            List<DeviceCandidate> candidates,
+            int nativeDeviceCount,
+            String configuredPin,
+            boolean allowSlowDevices) {
+        configureDevices(candidates, nativeDeviceCount,
+                configuredPin, allowSlowDevices);
+        initialized = true;
+        initializedAtNanos = System.nanoTime();
+    }
+
+    static void resetForTests() {
+        slots = new Slot[0];
+        weights = new long[0];
+        schedulingCredits = new double[0];
+        pinnedDevice = -1;
+        weightedRotation = true;
+        initialized = false;
+        CURSOR.set(0);
+        DeviceTelemetry.reset();
     }
 }

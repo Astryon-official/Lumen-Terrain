@@ -78,7 +78,7 @@ public class LTEStressTest {
         LumenChunkComputeData d =
                 new LumenChunkComputeData(makeData(cx, cz));
         TerrainProcessor.cpuProcess(d);
-        return d.heightModification;
+        return d.surfaceGradient;
     }
 
     static boolean matches(double[] got, double[] want) {
@@ -199,7 +199,7 @@ public class LTEStressTest {
                         LumenChunkComputeData cd =
                             new LumenChunkComputeData(makeData(cx, cz));
                         TerrainProcessor.cpuProcess(cd);
-                        got = cd.heightModification;
+                        got = cd.surfaceGradient;
                     }
 
                     if (!matches(got, oracle(cx, cz))) {
@@ -245,7 +245,7 @@ public class LTEStressTest {
                 LumenChunkComputeData cd =
                     new LumenChunkComputeData(makeData(77, -77));
                 TerrainProcessor.cpuProcess(cd);
-                got = cd.heightModification;
+                got = cd.surfaceGradient;
             }
 
             boolean correct = matches(got, oracle(77, -77));
@@ -323,7 +323,7 @@ public class LTEStressTest {
                 LumenChunkComputeData cd =
                     new LumenChunkComputeData(makeData(5, 5));
                 TerrainProcessor.cpuProcess(cd);
-                got = cd.heightModification;
+                got = cd.surfaceGradient;
             }
             if (!matches(got, oracle(5, 5))) churnOk = false;
         }

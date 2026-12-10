@@ -6,13 +6,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 using namespace LTE;
 
 /*
- * LTE native test (LTE 2.1 multi-device)
+ * LTE 2.0.0 native test (multi-device diagnostics)
  *
  * 1. CPU terrain processing on deterministic input.
  * 2. Multi-device enumeration and per-device reporting.
@@ -61,12 +64,25 @@ bool NearlyEqual(double a, double b)
     return std::abs(a - b) <= 1e-9 * scale;
 }
 
+double ExpectedGradient(const int* heights, int index)
+{
+    const int x = index % 16;
+    const int z = index / 16;
+    const int current = heights[index];
+    std::int64_t gradient = 0;
+    if (x < 15) gradient += std::llabs(static_cast<long long>(current)
+            - static_cast<long long>(heights[index + 1]));
+    if (z < 15) gradient += std::llabs(static_cast<long long>(current)
+            - static_cast<long long>(heights[index + 16]));
+    return static_cast<double>(gradient);
+}
+
 } // namespace
 
 
 int main()
 {
-    std::printf("=== Lumen Terrain Engine 2.1 native test ===\n\n");
+    std::printf("=== Lumen Terrain Engine 2.0.0 native test ===\n\n");
 
 
     /*
@@ -83,34 +99,40 @@ int main()
 
     Expect(cpuOk, "CPU terrain processing succeeds");
 
-    /*
-     * Every column's heightModification must be exactly 0 or 2
-     * (mask==0 -> raise by 2, otherwise no change).
-     */
+    /* Compare every output with the exact CPU reference gradient. */
     int validValues = 0;
 
     for (int i = 0; i < 256; ++i)
     {
-        if (cpuOutput[i] == 0.0 || cpuOutput[i] == 2.0)
+        if (cpuOutput[i] == ExpectedGradient(heightmap, i))
         {
             ++validValues;
         }
     }
 
     Expect(cpuOk && validValues == 256,
-        "CPU output populated with valid modifications (all 256 in {0,2})");
+        "CPU output exactly matches all 256 reference surface gradients");
 
-    int raisedColumns = 0;
+    int flatHeights[256] = {};
+    double flatGradient[256] = {};
+    Expect(LTE::CpuCompute::ProcessTerrain(0, 0, flatHeights, flatGradient),
+        "flat surface analysis succeeds");
+    bool flatZero = true;
+    for (double gradient : flatGradient) flatZero &= gradient == 0.0;
+    Expect(flatZero, "flat surface produces zero gradient without terrain edits");
 
-    for (int i = 0; i < 256; ++i)
-    {
-        if (cpuOutput[i] == 2.0)
-        {
-            ++raisedColumns;
-        }
+    int extremeHeights[256];
+    for (int i = 0; i < 256; ++i) {
+        extremeHeights[i] = std::numeric_limits<int>::min();
     }
-
-    std::printf("  raised columns: %d / 256\n", raisedColumns);
+    extremeHeights[1] = std::numeric_limits<int>::max();
+    extremeHeights[16] = std::numeric_limits<int>::max();
+    double extremeCpu[256] = {};
+    const double extremeExpected = 8589934590.0;
+    const bool extremeCpuOk = LTE::CpuCompute::ProcessTerrain(
+            0, 0, extremeHeights, extremeCpu);
+    Expect(extremeCpuOk && extremeCpu[0] == extremeExpected,
+            "64-bit reference handles full int height range exactly");
 
     /*
      * Determinism: identical input must give identical output.
@@ -190,6 +212,12 @@ int main()
             continue;
         }
 
+        double extremeGpu[256] = {};
+        const bool extremeGpuOk = DeviceRuntime::ProcessTerrain(
+                d, 0, 0, extremeHeights, extremeGpu);
+        Expect(extremeGpuOk && extremeGpu[0] == extremeExpected,
+                "OpenCL 64-bit gradient handles full int height range exactly");
+
         /*
          * Per-device CPU/GPU equivalence.
          */
@@ -197,7 +225,7 @@ int main()
 
         for (int i = 0; i < 256; ++i)
         {
-            if (!NearlyEqual(cpuOutput[i], gpuOutput[i]))
+            if (cpuOutput[i] != gpuOutput[i])
             {
                 ++mismatches;
             }
@@ -234,7 +262,7 @@ int main()
 
         for (int i = 0; i < 256; ++i)
         {
-            if (!NearlyEqual(cpuOutput[i], gpuOutput[i]))
+            if (cpuOutput[i] != gpuOutput[i])
             {
                 ++mismatches;
 

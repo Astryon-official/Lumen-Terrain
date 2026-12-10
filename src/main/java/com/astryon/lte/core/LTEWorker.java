@@ -19,11 +19,13 @@ public class LTEWorker extends Thread {
     private static final Object SIGNAL = new Object();
 
     private volatile boolean running = true;
+    private final Backend workerBackend;
 
 
     public LTEWorker() {
 
         super("LTE-Worker");
+        this.workerBackend = Backend.CPU;
 
         setDaemon(false);
 
@@ -33,9 +35,16 @@ public class LTEWorker extends Thread {
     public LTEWorker(String name) {
 
         super(name);
+        this.workerBackend = Backend.CPU;
 
         setDaemon(false);
 
+    }
+
+    public LTEWorker(String name, Backend workerBackend) {
+        super(name);
+        this.workerBackend = workerBackend;
+        setDaemon(false);
     }
 
 
@@ -57,24 +66,20 @@ public class LTEWorker extends Thread {
     @Override
     public void run() {
 
-        System.out.println("[LTE] " + getName() + " started");
+        System.out.println("[LTE] " + getName() + " started for " + workerBackend);
 
 
-        while (running) {
+        while (running || ChunkQueue.getSize(workerBackend) > 0) {
 
             try {
 
-                ChunkProcessor.process();
+                ChunkProcessor.process(workerBackend);
 
 
                 synchronized (SIGNAL) {
 
-                    if (!running) {
-                        return;
-                    }
-
-                    if (ChunkQueue.getSize() == 0) {
-                        SIGNAL.wait(1000);
+                    while (running && ChunkQueue.getSize(workerBackend) == 0) {
+                        SIGNAL.wait();
                     }
 
                 }
@@ -87,10 +92,7 @@ public class LTEWorker extends Thread {
 
             } catch (Exception e) {
 
-                System.out.println(
-                    "[LTE] Worker error: "
-                    + e.getMessage()
-                );
+                System.err.println("[LTE] Worker loop error: " + e);
 
             }
 
@@ -100,9 +102,16 @@ public class LTEWorker extends Thread {
 
 
     public void shutdown() {
-
         running = false;
+        signal();
+    }
 
+    boolean isRunning() {
+        return running;
+    }
+
+    Backend workerBackend() {
+        return workerBackend;
     }
 
 }

@@ -127,7 +127,12 @@ public final class Platform {
     }
 
     public boolean isSupported() {
-        return os != OS.UNKNOWN && arch != Arch.UNKNOWN;
+        return switch (os) {
+            case WINDOWS -> arch == Arch.X86_64;
+            case LINUX -> arch == Arch.X86_64 || arch == Arch.ARM64;
+            case MACOS -> arch == Arch.ARM64;
+            case UNKNOWN -> false;
+        };
     }
 
     @Override

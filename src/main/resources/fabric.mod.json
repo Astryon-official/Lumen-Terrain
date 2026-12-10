@@ -3,7 +3,7 @@
   "id": "lumen-terrain-engine",
   "version": "${version}",
   "name": "Lumen Terrain Engine",
-  "description": "A server-side terrain prediction and optimisation engine for Minecraft.",
+  "description": "Server-side read-only terrain analysis with optional CPU and OpenCL acceleration.",
   "authors": [
     "Astryon"
   ],
@@ -18,12 +18,9 @@
       "com.astryon.lte.LumenTerrainEngine"
     ]
   },
-  "mixins": [
-    "lumen-terrain-engine.mixins.json"
-  ],
   "depends": {
-    "fabricloader": ">=0.19.3",
-    "minecraft": "~26.2",
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.3",
     "java": ">=25",
     "fabric-api": "*"
   }

@@ -18,6 +18,7 @@ public final class DeviceTelemetry {
     /** Indexed by scheduler slot position, not native device index. */
     private static volatile AtomicLong[] dispatched = new AtomicLong[0];
     private static volatile AtomicLong[] failed = new AtomicLong[0];
+    private static volatile AtomicLong[] busyNanos = new AtomicLong[0];
 
     /** Times pass-2 (overflow/slower tier) was needed. */
     public static final AtomicLong OVERFLOW_DISPATCHES =
@@ -38,6 +39,7 @@ public final class DeviceTelemetry {
     public static synchronized void ensureSize(int slots) {
         AtomicLong[] d = dispatched;
         AtomicLong[] f = failed;
+        AtomicLong[] ns = busyNanos;
 
         if (d.length >= slots) {
             return;
@@ -45,19 +47,27 @@ public final class DeviceTelemetry {
 
         AtomicLong[] nd = new AtomicLong[slots];
         AtomicLong[] nf = new AtomicLong[slots];
+        AtomicLong[] nn = new AtomicLong[slots];
 
         for (int i = 0; i < slots; i++) {
             nd[i] = i < d.length ? d[i] : new AtomicLong();
             nf[i] = i < f.length ? f[i] : new AtomicLong();
+            nn[i] = i < ns.length ? ns[i] : new AtomicLong();
         }
 
         dispatched = nd;
         failed = nf;
+        busyNanos = nn;
     }
 
     public static void recordDispatch(int slot, boolean success) {
+        recordDispatch(slot, success, 0L);
+    }
+
+    public static void recordDispatch(int slot, boolean success, long elapsedNanos) {
         AtomicLong[] d = dispatched;
         AtomicLong[] f = failed;
+        AtomicLong[] ns = busyNanos;
 
         if (slot < 0) {
             return;
@@ -72,6 +82,24 @@ public final class DeviceTelemetry {
                 f[slot].incrementAndGet();
             }
         }
+        if (slot < ns.length && ns[slot] != null) {
+            ns[slot].addAndGet(Math.max(0L, elapsedNanos));
+        }
+    }
+
+    public static long dispatchCount(int slot) {
+        AtomicLong[] values = dispatched;
+        return slot >= 0 && slot < values.length ? values[slot].get() : 0;
+    }
+
+    public static long failureCount(int slot) {
+        AtomicLong[] values = failed;
+        return slot >= 0 && slot < values.length ? values[slot].get() : 0;
+    }
+
+    public static long busyNanos(int slot) {
+        AtomicLong[] values = busyNanos;
+        return slot >= 0 && slot < values.length ? values[slot].get() : 0;
     }
 
     /**
@@ -117,5 +145,6 @@ public final class DeviceTelemetry {
     public static synchronized void reset() {
         dispatched = new AtomicLong[0];
         failed = new AtomicLong[0];
+        busyNanos = new AtomicLong[0];
     }
 }

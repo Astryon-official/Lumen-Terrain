@@ -18,11 +18,10 @@ add_compile_definitions(
 #
 # OpenCL SDK resolution (LTE 2.x):
 #   1. Pre-built import library at third_party/OpenCL.lib (local dev).
-#   2. MSVC (incl. ARM64 cross-builds): generate an architecture-correct
+#   2. MSVC x86-64: generate an architecture-correct
 #      import library from the vendored opencl.def using the toolset's
-#      own lib.exe. Extern "C" symbols are undecorated on X64 and ARM64,
-#      so one def file serves every architecture.
-#   3. Otherwise: system OpenCL SDK (Linux/macOS CI installs headers).
+#      own lib.exe. The x64 ABI uses the symbols exported by opencl.def.
+#   3. Otherwise: platform OpenCL loader/framework (the headers are vendored).
 #
 set(LTE_OPENCL_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/OpenCL-Headers")
 set(LTE_OPENCL_LIB     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/OpenCL.lib")
@@ -39,11 +38,7 @@ if(MSVC AND EXISTS "${LTE_OPENCL_LIB}")
     set(LTE_OPENCL_LINK "${LTE_OPENCL_LIB}")
 elseif(MSVC AND EXISTS "${LTE_OPENCL_DEF}")
     message(STATUS "LTE: generating OpenCL import library from opencl.def")
-    if(CMAKE_VS_PLATFORM_NAME MATCHES "[Aa][Rr][Mm]")
-        set(LTE_OPENCL_MACHINE "/machine:ARM64")
-    else()
-        set(LTE_OPENCL_MACHINE "/machine:X64")
-    endif()
+    set(LTE_OPENCL_MACHINE "/machine:X64")
     get_filename_component(LTE_LIB_TOOL_HINT "${CMAKE_CXX_COMPILER}" DIRECTORY)
     find_program(LTE_LIB_TOOL NAMES lib.exe HINTS "${LTE_LIB_TOOL_HINT}")
     if(NOT LTE_LIB_TOOL)
@@ -64,7 +59,14 @@ else()
     set(LTE_OPENCL_LINK OpenCL::OpenCL)
 endif()
 
-find_package(Java REQUIRED)
+if(DEFINED LTE_JAVA_HOME AND NOT LTE_JAVA_HOME STREQUAL "")
+    # CMake's FindJNI reads JAVA_HOME from the process environment. Keep an
+    # explicit cache input so CI can select the exact JDK installed by
+    # setup-java, including on Windows PowerShell/Git Bash runners.
+    set(ENV{JAVA_HOME} "${LTE_JAVA_HOME}")
+endif()
+
+find_package(Java REQUIRED COMPONENTS Development)
 find_package(JNI REQUIRED)
 
 
@@ -130,3 +132,26 @@ target_link_libraries(
     LTE_Test
     LumenTerrainEngine
 )
+
+# This CPU-only test is built from the same production CpuCompute.cpp
+# implementation but deliberately does not load the shared library or
+# require an installed OpenCL ICD loader. It runs on CPU-only CI hosts on
+# every supported platform, including Windows where OpenCL.dll normally
+# comes from a vendor driver installation.
+add_executable(LTE_CPU_Test
+    src/test_cpu.cpp
+    src/CpuCompute.cpp
+)
+target_include_directories(LTE_CPU_Test PRIVATE include)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_test(NAME LTE_CPU_Test COMMAND LTE_CPU_Test)
+
+    # Linux CI installs the ICD loader and macOS ships the OpenCL framework.
+    # Windows CI may not have OpenCL.dll because it has no GPU driver, so its
+    # CPU test above is the portable native test for that target.
+    if(NOT WIN32)
+        add_test(NAME LTE_OpenCL_Test COMMAND LTE_Test)
+    endif()
+endif()

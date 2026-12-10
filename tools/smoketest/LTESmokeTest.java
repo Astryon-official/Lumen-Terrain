@@ -118,15 +118,15 @@ public class LTESmokeTest {
             }
 
             boolean domainOk = true;
-            int raised = 0;
+            int nonzeroGradients = 0;
             for (double v : result) {
-                if (v == 2.0) raised++;
-                else if (v != 0.0) domainOk = false;
+                if (!Double.isFinite(v) || v < 0 || v != Math.rint(v)) domainOk = false;
+                if (v > 0.0) nonzeroGradients++;
             }
 
-            check(domainOk && raised > 0, "device " + d
-                + ": output valid ({0,2} values, "
-                + raised + " raised)");
+            check(domainOk && nonzeroGradients > 0, "device " + d
+                + ": output contains exact integer surface gradients ("
+                + nonzeroGradients + " non-flat columns)");
 
             check(LTENative.isDeviceHealthy(d),
                 "device " + d + ": reports healthy after success");

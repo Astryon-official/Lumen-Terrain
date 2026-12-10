@@ -1,126 +1,132 @@
-# Still Under Development
-## README.md is built around 2.0 Release for the future
-
-
-
 # Lumen Terrain
 
-**Cross-platform GPU/CPU terrain processing for Minecraft (Fabric).**
+**Server-side terrain diagnostics for Minecraft 26.3 (Fabric).**
 
-Lumen Terrain (LTE) is a server-side Fabric mod that offloads terrain analysis and heightmap processing from the world-generation hot path to a native compute core, with automatic OpenCL GPU acceleration when available and a pure-Java CPU fallback everywhere else.
+LTE observes generated chunks and computes read-only surface diagnostics. Source inspection finds no LTE path that writes chunk blocks, heightmaps, biomes, structures, or features. This describes the inspected code, not an experimental proof that all LTE and vanilla world files are identical. CPU workers and optional OpenCL GPU workers can process separate diagnostic tasks concurrently; this does not accelerate Minecraft's terrain generation.
 
-## Highlights
+## Compatibility
 
-* 🎛️ **Multi-GPU scheduling** — every usable OpenCL device across every platform is enumerated, benchmarked individually, and scheduled with benchmark-weighted rotation plus automatic failover. Unhealthy devices self-heal via cooldown probes; a device dying never interrupts generation.
-* ⚡ **Hybrid CPU/GPU routing** — in `auto` mode LTE routes work by queue pressure: near-empty queues take the low-latency Java CPU path, backlogs saturate every GPU. Explicit `backend=gpu|cpu` pins the choice.
-* 🧮 **Single-source-of-truth algorithm** — one header (`native/include/TerrainAlgorithm.h`) implements the terrain pipeline for both the CPU and GPU paths; native and JVM tests prove bit-exact equivalence across Intel iGPUs and NVIDIA discrete GPUs.
-* 🌍 **Cross-platform by design** — Windows x86-64, Linux x86-64/ARM64, macOS ARM64. The correct binary is bundled inside the mod JAR, extracted with CRC validation at startup, and loaded by absolute path. No manual DLL/SO/dylib installation, ever.
-* 🛟 **Never crashes your server** — missing binaries, unsupported platforms, OpenCL failures, and JNI errors all degrade gracefully to Java CPU processing / vanilla generation.
+| Component | Target |
+|---|---|
+| Minecraft | 26.3 |
+| Fabric Loader | 0.20.1 or later |
+| Fabric API | 0.166.2+26.3 |
+| Java | 25 or later |
+| Gradle wrapper | 9.8.0 |
 
-## Supported platforms
+Gradle 9.8 is required by the resolved Fabric Loom 1.19 snapshot. This workspace resolved the selector to Loom 1.19.7 during verification.
 
-| Platform | Native backend | Status |
+## Read-only analysis pipeline
+
+LTE listens to Fabric API's `ServerChunkEvents.CHUNK_GENERATE` callback. It copies a dimension-aware 256-column surface snapshot and queues only that detached integer array. Minecraft's `ChunkAccess.getHeight` lazily creates and stores a heightmap when one is absent, so LTE does not call it. LTE reads an already-present heightmap through the read-only heightmap collection, or scans chunk block states with the exact `WORLD_SURFACE_WG` predicate if the map is absent.
+
+The snapshot copy allocates and copies 256 heights for each observed chunk. When a suitable heightmap is already available, LTE reads 256 column values; when it is unavailable, the callback may scan block states down the chunk's full build-height range for each column until it finds a matching surface. That fallback can cost more. Snapshot extraction happens in the generated-chunk callback, so this work can add CPU time to the generation thread. Normally only the detached diagnostic computation is queued for workers; if the bounded queue is full, LTE computes that small CPU diagnostic inline in the callback. These are potential timing and CPU costs, not evidence that LTE changes world-generation output.
+
+Workers derive the L1 height gradient between each column and its in-chunk +X and +Z neighbors. The OpenCL kernel uses signed 64-bit integer math; the Java/native CPU implementations use the same contract, including full-range integer heights. The result is used only for aggregate diagnostics; LTE has no chunk mutation or terrain-commit path.
+
+The event handler does not wait for worker computation. Source inspection shows that neither the queued path nor the queue-full inline path writes block states, heightmaps, random state, biome data, structures, or feature data. There are no in-generation noise, density, material-rule, or feature calculations in LTE that can be safely substituted for Minecraft's implementations, so those remain outside LTE's diagnostic pipeline.
+
+The CPU/GPU work accelerates only derived surface diagnostics; it does not accelerate vanilla terrain generation. True generation acceleration needs a separately validated replacement for a specific vanilla calculation and exact parity tests before it can be enabled.
+
+## Compute backends
+
+LTE runs dedicated CPU workers and one GPU worker for each schedulable OpenCL device. The bounded queue assigns each independent task to exactly one worker pool using measured CPU/GPU throughput, current worker/device load, queued work, and GPU availability. `backend=auto` uses a capacity-weighted hybrid policy; `backend=gpu` gives GPU tasks preference while CPU workers continue processing separate tasks; `backend=cpu` disables GPU task routing. GPU work that fails is retried on CPU. Multiple GPUs share work through the device scheduler.
+
+Status output reports actual CPU/GPU task counts, GPU fallbacks, queue-full CPU fallbacks, CPU worker utilization and throughput, queue latency, and per-device active state, utilization, dispatches, failures, and measured throughput. Device discovery by itself is not counted as GPU work.
+
+The C++ CPU implementation and OpenCL kernel share `native/include/TerrainAlgorithm.h`. The Java CPU path returns the same per-column integer gradients. GPU support is optional and requires a compatible OpenCL runtime and driver. Reported native loading, discovery, JNI, or dispatch failures leave the Java CPU backend available; a process-level native or driver fault cannot be contained in-process.
+
+## Native platforms
+
+These are the four targets configured in the native build and JAR assembly workflow:
+
+| Platform | Native artifact | Verification in this workspace |
 |---|---|---|
-| Windows x86-64 | ✅ bundled | Built & Tested (Intel Core i5 12450H + Intel UHD + RTX 2050) |
-| Linux x86-64 | ✅ bundled | Built & Tested (Intel Core i5 9500T + Intel UHD 630) |
-| Linux ARM64 | ✅ bundled | CI build (GitHub Actions) |
-| macOS ARM64 (Apple Silicon) | ✅ bundled | CI build (GitHub Actions) |
+| Windows x86-64 | DLL | Cross-platform workflow prepared; local hardware test pending |
+| Linux x86-64 | .so | CMake build and Intel UHD OpenCL test passed |
+| Linux ARM64 | .so | GitHub Actions build/test target prepared; not run here |
+| macOS ARM64 | .dylib | GitHub Actions build/test target prepared; not run here |
 
-On any host without an OpenCL runtime (very common on dedicated servers), LTE automatically uses its optimized CPU path — the mod remains fully functional.
+Windows ARM64 and macOS x86-64 are not supported by the current native bundle. A server without a bundled native library or OpenCL device uses the Java CPU path.
 
-## How native loading works
+## Installation
 
-```
-detect OS + arch  →  select bundled binary  →  extract to lte-native/<platform>/<version>/
-→  load with absolute path  →  validate initialization  →  ready
-         ↘ any failure → disable native backend → pure-Java CPU pipeline
-```
-
-Extracted libraries live in `lte-native/` under the server's working directory (per-user, versioned, never overwritten while in use). A deliberate in-process restart (`shutdown()` → `load()`) re-initializes the resident library without reloading it — supported and covered by tests.
-
-## Building
-
-### Mod JAR
-
-```bash
-./gradlew build          # output: build/libs/lumen-terrain-engine-<version>.jar
-```
-
-The locally-built Windows DLL is bundled automatically when present. Binaries for other platforms are staged from `native/artifacts/<platform>/` — CI populates this directory on every push touching `native/**` (see `.github/workflows/native-build.yml`), then assembles the full cross-platform JAR.
-
-### Native core (development)
-
-```bash
-cmake -S native -B native/build
-cmake --build native/build --config Release
-native/build/Release/LTE_Test.exe   # CPU/GPU equivalence + resource regressions
-```
-
-Requirements: CMake ≥ 3.20, a JDK (JNI headers), and the vendored Khronos OpenCL headers (no SDK needed). On Linux add an ICD loader (`ocl-icd-opencl-dev`) if you want a linkable `libOpenCL`.
-
-### Verifying the full chain without Minecraft
-
-```bat
-gradlew build
-tools\smoketest\run_smoke.bat   build\libs\lumen-terrain-engine-2.0.0.jar
-tools\stresstest\run_stress.bat build\libs\lumen-terrain-engine-2.0.0.jar
-```
-
-* **Smoke test** — platform detection, extraction, load, initialization, per-device JNI processing, determinism across devices, invalid-input safety, shutdown.
-* **Stress test** — drives the real production pipeline (queue → worker pool → hybrid router → scheduler → JNI): 20,000-chunk burst through a 4-thread worker pool, concurrent scheduler sweep with output verification against the shipped CPU oracle, per-device failover/recovery, queue-capacity backpressure, cache eviction bounds, repeated shutdown/re-init churn, and memory-growth checks. Exits non-zero on any failure.
-
-(Use `:` instead of `;` on Linux/macOS if invoking the classes directly.)
+Install the mod JAR and Fabric API in the server's mods directory, then start the dedicated server with Java 25 or later. LTE is a server mod and does not require a client mod.
 
 ## Configuration
 
-`config/lte.properties` (created with defaults on first run):
+LTE creates config/lte.properties with these settings:
 
 ```properties
-backend=auto            # auto (benchmark decides, hybrid pressure routing) | gpu | cpu
-gpuDevice=auto          # auto (rotate by weight) | <device index>
-allowSlowDevices=true   # let slower GPUs participate
-workerThreads=auto      # auto = min(4, cores/4) | <count> (max 8)
-maxQueueSize=512        # hard cap on queued chunks (also sizes cache bounds)
-verbose=false           # pipeline logging (default log stays lightweight)
+backend=auto
+gpuDevice=auto
+allowSlowDevices=true
+workerThreads=auto
+maxQueueSize=512
+verbose=false
 ```
 
-### Multi-GPU behavior
+- backend: auto (hybrid), gpu (GPU-preferred hybrid), or cpu (CPU-only).
+- gpuDevice: auto or a device index.
+- allowSlowDevices: allow slower usable GPUs to participate.
+- workerThreads: CPU worker count. `auto` uses min(4, max(1, CPU cores / 4)); explicit values can be 1 to 8. LTE adds one GPU worker per schedulable device.
+- maxQueueSize: maximum queued and active read-only analyses. If full, the new chunk's small diagnostic analysis runs inline on CPU.
+- verbose: print per-chunk diagnostics.
 
-* All non-CPU OpenCL devices are enumerated and benchmarked at startup.
-* Dispatch rotates across healthy devices weighted by their measured benchmark scores; the fastest device receives the largest share (set `allowSlowDevices=false` to exclude weak devices entirely).
-* A device that fails dispatch is benched for 5 s, then probed once; if it still fails it is benched again. Generation continues on remaining devices or CPU without any user action.
-* When every device is down, chunks flow through the identical CPU reference path — outputs stay bit-exact either way.
-* `gpuDevice=1` pins all GPU work to a specific device.
+## Build and verification
 
-## Architecture
+Build and run the Java test suite:
+
+```bash
+./gradlew clean test build
+```
+
+Build and run the native test executable:
+
+```bash
+cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
+cmake --build native/build --config Release --parallel
+native/build/LTE_Test
+```
+
+The portable CPU-only native test is registered with CTest and does not require an OpenCL runtime:
+
+```bash
+ctest --test-dir native/build --build-config Release --output-on-failure
+```
+
+Run `LTE_Test` separately when an OpenCL runtime is installed. It checks CPU/OpenCL equivalence on every enumerated device, and completes with the CPU checks when no device is available. Windows runtime OpenCL comes from installed GPU drivers; the native DLL is linked to the standard `OpenCL.dll` loader.
+
+The JAR includes native artifacts staged under native/artifacts/<platform>/. The workflow builds Windows x86-64, Linux x86-64, Linux ARM64, and macOS ARM64; each matrix job runs CTest and the Java tests. It uploads each platform binary and its test report for inspection, then a dependent job assembles the runtime JAR and checks that it contains exactly the four expected native paths with no unsupported or extra native files. A failed matrix build/test or package check prevents the final JAR artifact from being uploaded. A local JAR without staged native artifacts remains CPU-capable. Gradle staging clears its prior generated output before collecting artifacts, preventing stale platform binaries from leaking into a later local build.
+
+After a successful Actions run, download `lumen-terrain-engine-cross-platform` from the run's **Artifacts** section. Each native build and test report is available separately as `native-<platform-id>` and `test-reports-<platform-id>`. Verify a downloaded JAR with:
+
+```bash
+python3 tools/verify_native_jar.py lumen-terrain-engine-2.0.0.jar
+```
+
+Native development requires CMake 3.20 or later, a C++20 compiler, Java 25 JNI headers, and the vendored Khronos OpenCL headers. Linux builds need the OpenCL ICD loader development package (`ocl-icd-opencl-dev` on Ubuntu); macOS links the system OpenCL framework. Windows x86-64 requires the Visual Studio x64 C++ toolchain (`cl.exe` and `lib.exe`): CMake creates a 64-bit OpenCL import library from the vendored `native/third_party/opencl.def`, so an OpenCL SDK is not required to compile. Running the Windows GPU test still requires the standard `OpenCL.dll` loader and compatible Intel/NVIDIA vendor drivers. Hosted CI has no GPU, so it runs the CPU native test on Windows and cannot validate Windows device enumeration or dispatch. Linux and macOS workflow jobs also run the full native harness when their OpenCL loader/framework is available; a physical GPU is not expected there.
+
+## Current verification and limits
+
+Verification and limitations are recorded in `ENGINEERING-AUDIT.md`. The Java suite covers queue lifecycle, hybrid routing policy, deterministic diagnostics, and CPU fallback. Native CPU/OpenCL comparisons use exact integer gradients.
+
+A live Minecraft 26.3 server test exercised the generated-chunk observer, CPU/GPU work distribution, and a birch forest area. Separate vanilla-only and LTE worlds used the same seed and settings. Their full saved chunk NBT did not match; repeated vanilla-only runs also differed, so exact vanilla parity is not established by the current multi-run test. `tools/compare_generated_worlds.py` compares chunk NBT while ignoring only the per-chunk `LastUpdate` game-time field.
+
+The former `NoiseBasedChunkGenerator` mixin was diagnostic only: it called `TerrainAnalyzer.analyze` at the end of `buildSurface`. Source inspection found no code that applied its detached height-modification output to Minecraft chunks, and no `TerrainCommitter` implementation. The mixin and its configuration were intentionally removed when observation moved to Fabric's generated-chunk event. The previously reported misplaced wood and unusually tall birch symptoms remain unreproduced, and their root cause is unknown. The existing test server world and its EULA file were preserved; isolated copies were used for world-generation comparisons.
+
+## Project layout
 
 ```
 com.astryon.lte
-├── platform/    OS/arch detection, JAR extraction, loader (cross-platform core)
-├── gpu/         LTENative JNI bridge + DeviceScheduler (multi-device rotation)
-├── benchmark/   identical-workload CPU vs GPU scoring, profile caching
-├── chunk/       lock-free queue, bounded caches, worker pool
-├── terrain/     heightmap extraction, analysis, CPU reference pipeline
-├── generation/  backend routing (hybrid pressure routing, GPU → CPU fallback)
-├── monitor/     lock-free statistics, telemetry, optional performance log
-├── events/      Fabric lifecycle wiring (clean server shutdown)
-└── mixin/       hook into vanilla world-gen (buildSurface TAIL)
+├── chunk/       task lifecycle, bounded queue, immutable result handoff
+├── terrain/     generated-height snapshot and CPU surface diagnostics
+├── generation/  hybrid diagnostic task routing and fallback
+├── gpu/         JNI bridge and device scheduling
+├── platform/    native platform detection, extraction, and loading
+├── benchmark/   backend benchmarks and profile selection
+├── events/      generated-chunk observation and server lifecycle
+└── monitor/     CPU/GPU workload, latency, and fallback statistics
 ```
 
-Native side:
-
-```
-native/
-├── include/TerrainAlgorithm.h   single source of truth (CPU impl + OpenCL kernel)
-├── src/CpuCompute.cpp           host reference path + CPU benchmark
-├── src/DeviceRuntime.cpp        per-device state machines, health, cooldowns
-├── src/OpenCLManager.cpp        multi-platform enumeration
-└── src/LTENative.cpp            JNI boundary (every call failure-safe)
-```
-
-## Vision
-
-Minecraft worlds are constantly generated as players explore, creating performance spikes. LTE shifts terrain processing from reactive to proactive — analyzing terrain before players reach it, on whatever hardware the server has.
-
-Built with performance, scalability, and innovation in mind. MIT licensed.
-
+LTE is MIT licensed.

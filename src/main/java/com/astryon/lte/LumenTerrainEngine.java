@@ -65,15 +65,6 @@ public class LumenTerrainEngine implements ModInitializer {
             LTEBenchmark.run();
 
 
-            Runtime.getRuntime().addShutdownHook(
-                new Thread(() -> {
-                    try {
-                        LTENative.shutdown();
-                    } catch (Throwable ignored) {
-                    }
-                }, "LTE-Native-Shutdown")
-            );
-
         } else {
 
             /*
@@ -86,6 +77,17 @@ public class LumenTerrainEngine implements ModInitializer {
             LTEBenchmark.selectedBackend = Backend.CPU;
         }
 
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            shutdownWorkersBeforeNative(() -> {
+                if (LTENative.isLoaded()) {
+                    try {
+                        LTENative.shutdown();
+                    } catch (Throwable t) {
+                        System.err.println("[LTE] Native shutdown failed: " + t);
+                    }
+                }
+            });
+        }, "LTE-Shutdown"));
 
         com.astryon.lte.core.LTEWorkerPool.start();
 
@@ -97,10 +99,20 @@ public class LumenTerrainEngine implements ModInitializer {
         registerServerEvents();
 
 
-        System.out.println(
-            "[Lumen Terrain Engine] Startup complete. Backend: "
-            + LTEBenchmark.selectedBackend
-        );
+        System.out.println("[Lumen Terrain Engine] Startup complete. "
+                + com.astryon.lte.monitor.LTEStats.backendModeDescription()
+                + "; actual dispatch counts are reported in LTE statistics");
+    }
+
+    static boolean shutdownWorkersBeforeNative(Runnable nativeShutdown) {
+        com.astryon.lte.core.LTEWorkerPool.shutdown();
+        if (com.astryon.lte.core.LTEWorkerPool.hasLiveWorkers()) {
+            System.err.println("[LTE] Native shutdown skipped because "
+                    + "workers remain active");
+            return false;
+        }
+        nativeShutdown.run();
+        return true;
     }
 
 

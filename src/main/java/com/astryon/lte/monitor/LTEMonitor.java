@@ -29,13 +29,14 @@ public final class LTEMonitor {
             Files.createDirectories(LOG_FILE.getParent());
 
             String line = "[LTE Stats] "
-                    + "Chunks: " + LTEStats.getChunksCompleted()
+                    + "Surface analyses: " + LTEStats.getChunksCompleted()
                     + " | Queue: " + queueSize
                     + " | Avg: "
                     + LTEStats.getAverageTimeNanos() / 1_000_000.0
                     + "ms"
-                    + " | GPU: " + LTEStats.GPU_CHUNKS.get()
-                    + " | CPU: " + LTEStats.CPU_CHUNKS.get()
+                    + " | " + LTEStats.backendModeDescription()
+                    + " | actual GPU dispatches: " + LTEStats.GPU_DISPATCHES.get()
+                    + " | actual CPU analyses: " + LTEStats.CPU_ANALYSES.get()
                     + System.lineSeparator();
 
             Files.writeString(

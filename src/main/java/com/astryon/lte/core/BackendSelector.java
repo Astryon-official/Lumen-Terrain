@@ -9,11 +9,11 @@ public class BackendSelector {
         System.out.println("[LTE] GPU Score: " + gpuScore);
 
         if (gpuScore > cpuScore) {
-            System.out.println("[LTE] Selected backend: GPU");
+            System.out.println("[LTE] Legacy benchmark preference: GPU");
             return Backend.GPU;
         }
 
-        System.out.println("[LTE] Selected backend: CPU");
+        System.out.println("[LTE] Legacy benchmark preference: CPU");
         return Backend.CPU;
     }
 }

@@ -14,7 +14,7 @@ using namespace LTE;
  * Java:  double[] gpuProcessTerrain(int x, int z, int deviceIndex, int[] heightmap)
  * Native input : jint[256] column heights, index = z * 16 + x
  *                deviceIndex selects which enumerated GPU runs the work
- * Native output: jdouble[256] heightModification or nullptr on failure.
+ * Native output: jdouble[256] surface gradients or nullptr on failure.
  *
  * Every failure path returns a safe value; nothing here may crash the JVM.
  */

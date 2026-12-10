@@ -44,6 +44,18 @@ public final class NativeLibraryExtractor {
             String fileName,
             String version
     ) {
+        return extract(platform, resourcePath, fileName, version,
+                NativeLibraryExtractor.class.getClassLoader());
+    }
+
+    /** Package-private classloader seam for deterministic missing-resource tests. */
+    static String extract(
+            Platform platform,
+            String resourcePath,
+            String fileName,
+            String version,
+            ClassLoader resourceLoader
+    ) {
         try {
             Path targetDir = targetDirectory(platform, version);
 
@@ -80,10 +92,7 @@ public final class NativeLibraryExtractor {
                     ? resourcePath.substring(1)
                     : resourcePath;
 
-            try (InputStream raw =
-                     NativeLibraryExtractor.class
-                         .getClassLoader()
-                         .getResourceAsStream(loaderPath)) {
+            try (InputStream raw = resourceLoader.getResourceAsStream(loaderPath)) {
 
                 if (raw == null) {
 

@@ -1,12 +1,15 @@
 package com.astryon.lte.chunk;
 
 import com.astryon.lte.config.LTEConfig;
+import com.astryon.lte.core.Backend;
 import com.astryon.lte.compute.LumenChunkComputeData;
 import com.astryon.lte.generation.LTETerrainGenerator;
+import com.astryon.lte.monitor.LTEStats;
+import com.astryon.lte.terrain.TerrainProcessor;
 
 /*
- * Consumes the chunk queue and runs each chunk through the LTE
- * compute pipeline (GPU when selected, CPU otherwise/fallback).
+ * Consumes detached generated-height snapshots and derives read-only
+ * surface diagnostics from separate CPU and GPU queues.
  *
  * LTE 2.1 changes:
  *   - The unconditional Thread.sleep(5) per chunk is gone. GPU chunks
@@ -17,24 +20,16 @@ import com.astryon.lte.generation.LTETerrainGenerator;
  */
 public class ChunkProcessor {
 
-    /** Upper safety bound regardless of config value. */
-    private static final int HARD_CAP_PER_CYCLE = 64;
-
-    /**
-     * Small yield budget: when the queue briefly looks empty we spin
-     * this many times before parking, absorbing producer bursts
-     * without a full park/unpark cycle.
-     */
-    private static final int SPIN_BEFORE_PARK = 32;
-
-
     public static void process() {
+        process(Backend.CPU);
+        process(Backend.GPU);
+    }
 
-        int processed = 0;
+    public static void process(Backend workerBackend) {
 
         while (true) {
 
-            ChunkTask task = ChunkQueue.getNextChunk();
+            ChunkTask task = ChunkQueue.getNextChunk(workerBackend);
 
             if (task == null) {
                 break;
@@ -52,36 +47,61 @@ public class ChunkProcessor {
             }
 
 
-            task.state = ChunkState.PREPARING_CPU;
+            TerrainResult result = null;
+            Throwable failure = null;
+            try {
+                task.state = workerBackend == Backend.GPU
+                        ? ChunkState.PROCESSING_GPU : ChunkState.PREPARING_CPU;
+                long queueWaitNanos = Math.max(0L,
+                        System.nanoTime() - task.enqueuedAtNanos);
+                LTEStats.recordQueueLatency(queueWaitNanos);
+                LumenChunkComputeData computeData =
+                        new LumenChunkComputeData(task.data);
 
+                boolean gpuProduced;
+                long computeStarted = System.nanoTime();
+                try {
+                    gpuProduced = LTETerrainGenerator.generate(
+                            computeData, task, workerBackend);
+                } catch (Throwable workerFailure) {
+                    System.err.println("[LTE] Worker analysis failed; retrying on CPU for chunk "
+                            + task.x + ", " + task.z + ": " + workerFailure);
+                    LTEStats.cpuWorkStarted();
+                    long cpuStarted = System.nanoTime();
+                    try {
+                    TerrainProcessor.cpuProcess(computeData);
+                    } finally {
+                        LTEStats.cpuWorkFinished(System.nanoTime() - cpuStarted);
+                    }
+                    gpuProduced = false;
+                }
+                long computeNanos = System.nanoTime() - computeStarted;
+                LTEStats.recordBackend(gpuProduced, computeNanos);
+                if (task.assignedBackend == Backend.GPU && !gpuProduced) {
+                    LTEStats.gpuFallback();
+                }
 
-            LumenChunkComputeData computeData =
-                    new LumenChunkComputeData(task.data);
-
-
-            LTETerrainGenerator.generate(computeData);
-
-
-            task.state = ChunkState.COMPLETE;
-
-
-            ProcessingChunkCache.remove(task.x, task.z);
-
-            CompletedChunkCache.markCompleted(task.x, task.z);
-
-
-            if (LTEConfig.verbose) {
-
-                System.out.println(
-                    "[LTE] Chunk completed: "
-                    + task.x
-                    + ", "
-                    + task.z
-                );
+                task.state = ChunkState.COMPUTED;
+                result = new TerrainResult(task.x, task.z,
+                        computeData.surfaceGradient, gpuProduced);
+                LTEStats.recordSurfaceAnalysis(result);
+                LTEStats.analysisCompleted(System.nanoTime() - task.createdAtNanos);
+                task.state = ChunkState.COMPLETE;
+                CompletedChunkCache.markCompleted(task.trackingKey());
+            } catch (Throwable caught) {
+                task.state = ChunkState.FAILED;
+                System.err.println("[LTE] Terrain computation failed for chunk "
+                        + task.x + ", " + task.z + ": " + caught);
+                failure = caught;
+            } finally {
+                ChunkQueue.finishChunk(task);
             }
 
-
-            processed++;
+            if (failure != null) {
+                task.fail(failure);
+            } else {
+                task.complete(result);
+            }
         }
 
         /*
