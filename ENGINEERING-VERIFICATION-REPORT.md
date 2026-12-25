@@ -2,6 +2,8 @@
 
 Date: 2026-12-10
 
+> **Versioning correction (2026-12-11):** Later references to 2.0.1 in the historical verification and live-server entries below refer to temporary candidate metadata/artifacts, not a distinct intended release. The formal version remains **2.0.0** (short **2.0**) for Minecraft 26.4. Earlier CI success remains historical evidence for that candidate and does not verify the corrected current tree or resolve its observed GPU dispatch failure. Current GPU investigation results are recorded at the end of this report.
+
 ## 1. Executive summary
 
 **Pre-CI readiness: READY FOR GITHUB ACTIONS.**
@@ -473,3 +475,121 @@ Windows CTest is CPU-only because hosted Windows does not guarantee OpenCL; the 
 - Modified tracked files for the 26.4 update: `ENGINEERING-AUDIT.md`, `README.md`, `gradle.properties`, `native/CMakeLists.txt`, `native/src/test.cpp`, `src/main/java/com/astryon/lte/LumenTerrainEngine.java`, `src/main/java/com/astryon/lte/events/LTEServerEvents.java`, `src/main/java/com/astryon/lte/events/TerrainGenerationObserver.java`, `src/main/java/com/astryon/lte/gpu/LTENative.java`, `src/main/resources/fabric.mod.json`, `src/test/java/com/astryon/lte/events/TerrainGenerationObserverTest.java`, `tools/smoketest/LTESmokeTest.java`, `tools/smoketest/run_smoke.bat`, and `tools/stresstest/run_stress.bat`.
 
 `ENGINEERING-VERIFICATION-REPORT.md` was included because the task explicitly required final evidence. `PUBLICATION-REVIEW.md`, `native/artifacts/`, Python cache directories, and the earlier local smoke extraction remain untracked and preserved. The final smoke run used `/tmp`. `native/src/LTE.cpp` and `.github/workflows/native-build.yml` remain unchanged.
+
+## Live Minecraft 26.4 server test (2026-12-10)
+
+**Runtime assessment: STARTUP PASS; generated-chunk observation and CPU diagnostics PASS; OpenCL dispatch FAIL; player gameplay NOT TESTED.** The earlier automated CI approval remains valid for the build/test/package matrix, but it does not establish full live runtime compatibility or successful GPU terrain dispatch.
+
+### Preservation and installation
+
+- The named 26.3 test server was already stopped when inspected. Shell history shows it was launched directly with `java -Xms2G -Xmx4G -jar fabric-server-mc.26.3-loader.0.20.1-launcher.1.1.2.jar nogui`; no clean-stop record appears in its final log. No process for that installation was running, so no stop command was sent.
+- A different detached `mc` screen session was an active server rooted at `Main Minecraft Server (26.3)` on port 25565. It was identified as unrelated and left untouched.
+- Full backup: `/home/transporteverything/Lumen-Terrain-Test-Server-26.3-backup-20261210T223024Z`. All 321 filesystem entries were verified against the source by type, permissions, symlink target, size, and SHA-256 for regular files. The original installation still matched the backup byte-for-byte after testing. No restore boot was attempted.
+- Separate test installation: `/home/transporteverything/Lumen-Terrain-Test-Server-26.4`, using a byte-for-byte copy of the old world. The new copy uses port 25566 to avoid the active server. Two forced-load tickets were removed before graceful shutdown. The 26.4 instance was restarted and remains running in screen session `lumen-terrain-26.4-test` on `*:25566`.
+- Original 26.3 files, configuration, world, and backup were not modified by the 26.4 test.
+
+### Artifact identity
+
+The requested successful run 48653098222 was downloaded and inspected. Its artifact JAR SHA-256 is `91d875745f2166fb90ce0ed8691095c92525d81f0f097bed1cb7aa369b3d5cf2`; its artifact ZIP SHA-256 is `3744cd7ffe5f471acac1873a7f832cce7fe464e57e05c757d25d07704a062b3b`. Neither equals the supplied `916de...` hash.
+
+The supplied SHA-256 exactly matches the extracted JAR from later successful run 48654952402, artifact 16460810052. That JAR was installed to satisfy the supplied checksum. Its ZIP hash is `7d0c59b7a7f860ac203d640903261e7ccf88db7ed924ab734f1c91882f610807`. Comparing the two run JARs showed identical entry names and identical contents except for `native/windows-x86_64/LumenTerrainEngine.dll`; their Linux x86-64 native libraries are identical. The installed mod JAR hash is `916de1172a1f07e633d3d50f24a86439b63ea8fce64e0a1a36bfde54a8701f80`.
+
+The selected JAR contains exactly the Windows x86-64, Linux x86-64, Linux ARM64, and macOS ARM64 native resources. Fabric Loader 0.20.1 was downloaded from Fabric Meta's 26.4 server-JAR endpoint; Fabric API 0.169.3+26.4 was downloaded from Fabric Maven and its embedded metadata declares Minecraft `~26.4-`.
+
+### Live startup and operation
+
+| Check | Result | Evidence |
+|---|---|---|
+| Minecraft/Fabric startup | PASS | Minecraft 26.4, Fabric Loader 0.20.1, 44 mods, server reached `Done` on port 25566 |
+| Fabric API/mod compatibility | PASS | Fabric API 0.169.3+26.4 and Lumen Terrain 2.0.1 both listed by Fabric; no missing classes or dependency conflicts |
+| Native extraction and JNI initialization | PASS | Linux x86-64 library extracted to `lte-native/linux-x86_64/2.0.1`, loaded by `System.load`, and native initialization/device-info/benchmark calls succeeded |
+| OpenCL enumeration | PASS | Runtime reported Intel UHD Graphics 630 and one usable device |
+| Actual OpenCL chunk dispatch | FAIL | First dispatch failed and the device was put into cooldown; no GPU dispatch completed |
+| CPU fallback/analysis | PASS | Two forced-load regions in the copied world produced 50 observed generated chunks and 50 completed CPU surface analyses; 0 queue-full fallbacks |
+| Client/gameplay test | NOT TESTED | No `~/.minecraft/versions` client, launcher, display session, or available player client was present |
+| Original 26.3 preservation | PASS | Original server tree remained identical to its verified backup |
+
+The complete first startup log showed no WARN/ERROR entries, exceptions, missing classes, or JNI linkage errors. Fabric logged `Mappings not present!` at INFO level while continuing normally. The telemetry at clean shutdown reported `generated-chunks-observed=50`, `surface-analyses=50`, `actual-gpu-dispatches=0`, `actual-cpu-analyses=50`, and `gpu-fallbacks=1`. Thus chunk observation and CPU diagnostics operated, but real GPU computation did not. The cause of the initial OpenCL dispatch failure is not established by the current generic log message.
+
+### Confirmed scheduler recovery defect and local correction
+
+Runtime evidence exposed a device cooldown routing defect: after `report(false)` marks a device unhealthy, `usableDeviceCount()` and `aggregateScore()` counted only `slot.usable`, while dispatch selection itself allows a device again after `retryAtNanos`. Since `HybridScheduler` gates new GPU assignment on `usableDeviceCount()`, the device could not receive the retry that would clear its unhealthy state. The second forced-load batch therefore remained CPU-only.
+
+The local source now applies the same cooldown eligibility check to the schedulable-device count, aggregate score, device selection, and acquisition paths. A deterministic regression test verifies the device is unavailable before cooldown expiry and eligible after it. `./gradlew test --tests com.astryon.lte.gpu.DeviceSchedulerIndexTest` passed, and the complete `./gradlew test -x cleanNativeStaging --console=plain --no-daemon` suite passed: 32 tests, 0 failures, 0 errors, 0 skipped.
+
+This correction is an uncommitted local source change and is **not** in the official JAR currently running in the 26.4 server. It has not been rebuilt into a release artifact, tested in-game, or validated by CI. It does not resolve the unknown reason for the original OpenCL dispatch failure.
+
+The focused Gradle test invocation also ran its `cleanNativeStaging` dependency. The preserved source binary at `native/artifacts/linux-x86_64/LumenTerrainEngine.so` was not changed; the regenerated Linux staging/resource copies have the same SHA-256 (`19ce87df6f3d41447ea895a6e2d278c61cae6ffe825c471b7f0eec7d368616f4`). The complete suite was then run with `-x cleanNativeStaging`.
+
+### Remaining live-runtime limitations
+
+- Do not claim successful live GPU terrain processing, GPU recovery, or complete runtime compatibility yet. Investigate why the UHD 630 JNI/OpenCL dispatch returned failure, then validate retry behavior with a reviewed build.
+- Do not claim player gameplay/client compatibility: no client connected. The test only exercised real server-side forced generation in the disposable copied world.
+- The mod's Java/native log labels report native initialization as 2.0.1 but `getNativeVersion()` as 2.0.0. The native API currently identifies itself as 2.0.0; whether this is an intentional ABI version or stale diagnostic metadata needs clarification.
+- No exact vanilla terrain parity was tested or claimed. The observer source reads chunk/heightmap data and computes detached diagnostic arrays; it contains no terrain commit path. This is source review, not a proof of parity.
+- No source change was committed or pushed, and no GitHub Actions workflow was triggered for the local cooldown correction.
+
+## Current version correction and GPU dispatch verification (2026-12-11)
+
+### Version scope
+
+The intended formal product version is **2.0.0** (short form **2.0**) for Minecraft 26.4. Earlier 2.0.1 references, successful run 48653098222, and the downloaded `916de...` artifact are retained as historical candidate records; they do not represent a separate intended release or approve the corrected current build. Active version metadata and current artifact names now use 2.0.0. The roadmap was not changed. No source was staged or committed, no push was made, and no GitHub Actions run was triggered.
+
+### Root cause and fix
+
+The failure was an argument-order mismatch at the JNI boundary, not an OpenCL driver/resource failure. `DeviceScheduler.DeviceProcessor` originally declared `(deviceIndex, x, z, heightmap)`, and `LTENative::gpuProcessTerrain` was used as a method reference. The native method's contract is `(x, z, deviceIndex, heightmap)`. Because the first three parameters are all `int`, Java accepted the method reference but mapped the arguments positionally: a chunk at `(1000, 1000)` reached JNI as device index `1000`, chunk `(0, 1000)`. JNI returned null for the invalid device index, and the scheduler correctly fell back to CPU. The same incorrect mapping was observed again on the cooldown re-probe for the next region.
+
+`DeviceProcessor` now follows the native `(x, z, deviceIndex, heightmap)` order, so its production method reference matches the JNI contract. The new `dispatchPreservesCoordinatesAndNativeDeviceIndexOrder` regression test checks the chunk coordinates and selected native index. The earlier cooldown correction remains in place: schedulable-device count and aggregate score include a device once its retry deadline expires. Runtime logs confirmed the cooldown re-probe occurred; after the argument-order correction, GPU dispatch succeeded without fallback. Java, JNI, and native failure logs now preserve useful exception/dispatch details instead of reporting only a generic failure.
+
+### Verification results
+
+| Check | Result | Evidence |
+|---|---|---|
+| Gradle Java tests | PASS | `./gradlew test --console=plain --no-daemon -x cleanNativeStaging`; 33 tests, 0 failures, 0 errors, 0 skipped |
+| Gradle build/JAR | PASS | Full `build` in an isolated project copy using the corrected sources and freshly built Linux native library |
+| Python verifier unit tests | PASS | `python3 -m unittest discover -s tools/tests -v`; 6/6 |
+| Native CMake build | PASS | Built in `/tmp/lte-26.4-gpu-20261211` without modifying `native/artifacts/` |
+| Native CTest | PASS | 2/2 tests; `LTE_Test` exercised Intel UHD 630 OpenCL processing, CPU/GPU equivalence, resource ownership, invalid dispatches, and shutdown/reinitialization |
+| Packaged JNI/OpenCL smoke test | PASS | Corrected 2.0.0 JAR loaded the Linux library, enumerated the UHD 630, benchmarked CPU/GPU, processed terrain data through JNI, and shut down successfully |
+| Minecraft 26.4 live server | PASS | Corrected JAR loaded on the isolated server and completed actual GPU work (details below) |
+| Strict four-platform JAR verification | BLOCKED | The local test JAR contains only Linux x86-64; verifier reports missing Windows x86-64, Linux ARM64, and macOS ARM64 native entries. No binaries were fabricated. |
+| Corrected-source four-platform CI | NOT TESTED | No workflow was triggered; the prior run is historical evidence for the earlier candidate only. |
+| Client gameplay/vanilla parity | NOT TESTED | No compatible client session was available; no exact terrain-parity claim is made. |
+
+The test JAR SHA-256 is `5cdd5f50af51b552081e81cf074c179f997007c1e60f1af75bfc0dc3a24cb39a`. It contains the newly built Linux x86-64 library and is not the previous official multi-platform artifact. The CMake build emitted existing unused JNI-parameter and OpenCL deprecation warnings. The Java smoke test emitted the JDK 25 restricted-native-access warning for `System.load`; the load succeeded.
+
+### Live Minecraft 26.4 result
+
+The isolated installation is `/home/transporteverything/Lumen-Terrain-Test-Server-26.4`, port `25566`, using Minecraft 26.4, Fabric Loader 0.20.1, Fabric API 0.169.3+26.4, OpenJDK 25.0.5.1, and the local corrected Lumen Terrain 2.0.0 JAR. The OpenCL device was Intel UHD Graphics 630. The startup reached `Done`; Fabric listed LTE as 2.0.0, native loading/initialization succeeded, and the GPU was marked ready.
+
+Two fresh regions in the copied world produced shutdown telemetry of **162 generated chunks observed, 162 surface analyses, 12 actual GPU dispatches, 150 CPU analyses, 0 GPU failures, 0 GPU fallbacks, and 0 queue-full fallbacks**. The first corrected run also recorded 12 CPU/GPU overlap tasks. The forced-load tickets were removed before clean shutdown. The original 26.3 server/world was not touched; its verified backup remains `/home/transporteverything/Lumen-Terrain-Test-Server-26.3-backup-20261210T223024Z`. The 2.0.1 candidate JAR and the first local pre-fix test JAR were moved to `.archived-mods/` inside the isolated 26.4 test installation, not deleted.
+
+The corrected test server was restarted after verification and is currently running in screen session `lumen-terrain-26.4-test` on port 25566 with the corrected 2.0.0 JAR. The clean-shutdown verification log was preserved at `logs/lte-2.0.0-gpu-verification-20261211.log`. Forced generation produced two transient `Can't keep up` warnings while loading regions; startup also emitted the existing JOML `Unsafe` deprecation warning. No GPU dispatch error, JNI linkage error, missing class, dependency conflict, or crash occurred in the corrected run.
+
+LTE remains a read-only diagnostic observer by source design: the fix changes only argument ordering and diagnostics, and the observer/native paths continue to operate on detached height snapshots/output buffers. This server test confirms generated-chunk observation and real GPU execution, not exact vanilla terrain parity. No compatible client connected, so player gameplay remains untested.
+
+### Release assessment
+
+The JNI/OpenCL dispatch issue is fixed and **GPU execution is verified on Linux x86-64 with Intel UHD Graphics 630**, including a real Minecraft 26.4 server workload. The corrected 2.0.0 build is **not release-approved**: current-source four-platform CI and a strict four-library JAR artifact are still required. Windows x86-64, Linux ARM64, and macOS ARM64 are not verified for this corrected source, and physical hardware beyond the named Linux server was not tested.
+
+## Cross-platform candidate verification follow-up (2026-12-25)
+
+### Repository and preservation check
+
+The repository is on `main` at `8db1832257b82e1b134371b17c11724ba49a8bc8`, matching `origin/main` before publication. All candidate changes were unstaged; no staged changes existed. The unrelated untracked `PUBLICATION-REVIEW.md`, existing `native/artifacts/linux-x86_64/LumenTerrainEngine.so`, and Python bytecode caches were left out of the candidate and preserved.
+
+The historical 26.4 verification log remains intact and records the 162 analyses, 12 successful GPU dispatches, 150 CPU analyses, and zero GPU failures/fallbacks. A fresh environment check found that the previously reported `lumen-terrain-26.4-test` screen session no longer exists and port 25566 is not listening. The isolated server is therefore **not currently running**; its installed 2.0.0 JAR and evidence log were not changed, and no attempt was made to restart it. The original 26.3 server, verified backup, and unrelated server were not accessed.
+
+### Repeat local checks
+
+- `./gradlew test --rerun-tasks --console=plain --no-daemon -x cleanNativeStaging` — **PASS**, 33 tests, 0 failures/errors/skips.
+- `python3 -m unittest discover -s tools/tests -p 'test_*.py' -v` — **PASS**, 6/6.
+- Fresh Release CMake build in `/tmp/lte-final-ci-20261225` and CTest — **PASS**, 2/2. `LTE_Test` again detected the Intel UHD Graphics 630, passed OpenCL processing and CPU/GPU equivalence with zero mismatches, and passed resource ownership and shutdown/reinitialization checks.
+- A fresh isolated Gradle build bundled only the newly built Linux x86-64 library; the packaged JNI/OpenCL smoke test — **PASS**. Fabric metadata reports version 2.0.0, Minecraft `~26.4`, Loader minimum 0.20.1, Java minimum 25. The smoke test loaded JNI, enumerated the GPU, processed GPU work, handled invalid inputs, and shut down successfully.
+- Strict four-platform verification of that local JAR remains **BLOCKED as expected**: only the locally available Linux x86-64 binary is present; Windows x86-64, Linux ARM64, and macOS ARM64 binaries are reserved for CI. No native binaries were synthesized.
+
+The isolated local JAR is `/tmp/lte-final-package-20261225/project/build/libs/lumen-terrain-engine-2.0.0.jar`, SHA-256 `5cdd5f50af51b552081e81cf074c179f997007c1e60f1af75bfc0dc3a24cb39a`. It is a local test artifact, not the final universal candidate.
+
+### CI and release state at follow-up
+
+The four-platform matrix remains Windows x86-64, Linux x86-64, Linux ARM64, and macOS ARM64. The earlier successful Actions run belongs to the historical 2.0.1-labeled candidate and does not verify this corrected source. At this point no current-source commit, push, workflow run, or universal JAR artifact exists. Release approval remains **PENDING** until the current source passes each platform job and the assembly job's strict exact-four-library verifier and artifact upload. Physical client/gameplay testing and exact vanilla terrain parity also remain unverified.

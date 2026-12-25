@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -72,13 +73,48 @@ class DeviceSchedulerIndexTest {
 
         boolean success = DeviceScheduler.processWithFailover(
                 0, 0, new int[256], new double[256],
-                (deviceIndex, x, z, heights) -> {
+                (x, z, deviceIndex, heights) -> {
                     dispatched.add(deviceIndex);
                     return deviceIndex == 1 ? null : new double[256];
                 });
 
         assertTrue(success);
         assertEquals(List.of(1, 3), dispatched);
+    }
+
+    @Test
+    void dispatchPreservesCoordinatesAndNativeDeviceIndexOrder() {
+        DeviceScheduler.configureForTests(
+                List.of(new DeviceScheduler.DeviceCandidate(
+                        2, "GPU two", 100)),
+                3, "auto", true);
+        int chunkX = 1000;
+        int chunkZ = 1001;
+
+        assertTrue(DeviceScheduler.processWithFailover(
+                chunkX, chunkZ, new int[256], new double[256],
+                (x, z, deviceIndex, heights) -> {
+                    assertEquals(chunkX, x);
+                    assertEquals(chunkZ, z);
+                    assertEquals(2, deviceIndex);
+                    return new double[256];
+                }));
+    }
+
+    @Test
+    void cooledDownDeviceBecomesEligibleForSchedulingAgain() {
+        DeviceScheduler.configureForTests(
+                List.of(new DeviceScheduler.DeviceCandidate(0, "GPU", 100)),
+                1, "auto", true);
+        DeviceScheduler.report(0, false);
+
+        long beforeRetry = System.nanoTime();
+        long afterCooldown = beforeRetry + TimeUnit.SECONDS.toNanos(6);
+
+        assertEquals(0, DeviceScheduler.usableDeviceCount(beforeRetry));
+        assertEquals(0, DeviceScheduler.aggregateScore(beforeRetry));
+        assertEquals(1, DeviceScheduler.usableDeviceCount(afterCooldown));
+        assertEquals(100, DeviceScheduler.aggregateScore(afterCooldown));
     }
 
     @Test
@@ -117,7 +153,7 @@ class DeviceSchedulerIndexTest {
     private static boolean dispatch(List<Integer> dispatched) {
         return DeviceScheduler.processWithFailover(
                 0, 0, new int[256], new double[256],
-                (deviceIndex, x, z, heights) -> {
+                (x, z, deviceIndex, heights) -> {
                     dispatched.add(deviceIndex);
                     double[] result = new double[256];
                     Arrays.fill(result, 1.0);

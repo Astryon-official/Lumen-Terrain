@@ -9,7 +9,7 @@ using namespace LTE;
 
 
 /*
- * JNI contract (LTE 2.1 heterogeneous scheduling)
+ * JNI contract (multi-device scheduling)
  *
  * Java:  double[] gpuProcessTerrain(int x, int z, int deviceIndex, int[] heightmap)
  * Native input : jint[256] column heights, index = z * 16 + x
@@ -297,6 +297,8 @@ Java_com_astryon_lte_gpu_LTENative_gpuProcessTerrain(
 
     if (length != 256)
     {
+        Log(("JNI GPU dispatch rejected heightmap length "
+             + std::to_string(static_cast<int>(length))).c_str());
         return nullptr;
     }
 
@@ -308,6 +310,7 @@ Java_com_astryon_lte_gpu_LTENative_gpuProcessTerrain(
     if (env->ExceptionCheck())
     {
         env->ExceptionClear();
+        Log("JNI GPU dispatch could not read heightmap array");
         return nullptr;
     }
 
@@ -323,6 +326,10 @@ Java_com_astryon_lte_gpu_LTENative_gpuProcessTerrain(
         /*
          * Safe failure: caller falls back to another device or CPU.
          */
+        Log(("JNI GPU dispatch failed on device "
+             + std::to_string(static_cast<int>(deviceIndex))
+             + " for chunk (" + std::to_string(static_cast<int>(x))
+             + ", " + std::to_string(static_cast<int>(z)) + ")").c_str());
         return nullptr;
     }
 
@@ -332,6 +339,7 @@ Java_com_astryon_lte_gpu_LTENative_gpuProcessTerrain(
 
     if (javaResult == nullptr)
     {
+        Log("JNI GPU dispatch could not allocate result array");
         return nullptr;
     }
 
@@ -341,6 +349,7 @@ Java_com_astryon_lte_gpu_LTENative_gpuProcessTerrain(
     if (env->ExceptionCheck())
     {
         env->ExceptionClear();
+        Log("JNI GPU dispatch could not write result array");
         return nullptr;
     }
 

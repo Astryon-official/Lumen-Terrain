@@ -1,5 +1,7 @@
 # Lumen Terrain 2.0.0 engineering audit
 
+> **Versioning correction:** The 2.0.1 heading, version strings, build results, and approval statement below are preserved records of an earlier candidate and its CI run. They were premature metadata for the intended **2.0.0** (short **2.0**) Minecraft 26.4 version, not a separate release. They do not approve the corrected current build; GPU dispatch is now fixed and locally verified, while current four-platform CI remains pending as documented in `ENGINEERING-VERIFICATION-REPORT.md`.
+
 ## Root causes
 
 ### Historical mixin and reported tree symptoms
@@ -273,3 +275,11 @@ The local strict verifier's earlier rejection remains expected for the local-onl
 - GitHub annotations warn that `actions/setup-java@v4` is deprecated and Node.js 20 actions are being forced to Node.js 24. These were non-fatal; the workflow passed. Plan a separate workflow maintenance update.
 
 The implementation was pushed to `main`; no manual workflow dispatch was used.
+
+## Current 2.0.0 GPU-dispatch verification (2026-12-11)
+
+The earlier 2.0.1-labeled CI approval above is historical and does not approve the corrected 2.0.0 source. The JNI dispatch failure was caused by passing `(deviceIndex, x, z, heightmap)` through a positional method reference whose native contract is `(x, z, deviceIndex, heightmap)`. For chunk `(1000, 1000)`, native therefore received device index `1000` and coordinates `(0, 1000)`. `DeviceProcessor` now uses the native argument order, with a regression test that checks both chunk coordinates and native device index. Detailed error logging was also added at Java/JNI/native failure boundaries.
+
+The corrected local 2.0.0 JAR passed the Java suite (33/33), native CTest (2/2), the native OpenCL dispatch/equivalence harness, Python verifier tests (6/6), and packaged JNI smoke test. On the isolated Minecraft 26.4 server, Intel UHD Graphics 630 completed 12 GPU dispatches across 162 observed chunks, with 150 CPU analyses and zero GPU failures/fallbacks. The server was left running with 2.0.0 on port 25566; the original 26.3 server/world and its verified backup remain untouched.
+
+The corrected current source has not run through the four-platform CI workflow. Its local Linux-only JAR correctly fails strict four-platform verification because Windows x86-64, Linux ARM64, and macOS ARM64 binaries are not available locally. No cross-platform artifact was fabricated. Gameplay-client testing and exact vanilla terrain parity remain unverified; therefore the 2.0.0 release is not approved pending the current four-platform workflow and strict artifact verification. No commit, push, or workflow run was made for this correction.

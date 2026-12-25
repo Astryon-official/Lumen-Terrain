@@ -44,7 +44,7 @@ public final class LTENative {
 
             @Override
             public String version() {
-                return "2.0.1";
+                return "2.0.0";
             }
 
             @Override
@@ -94,7 +94,7 @@ public final class LTENative {
 
     /**
      * ------------------------------------------------------------------
-     * LTE 2.1 multi-device API
+     * Multi-device native API
      * ------------------------------------------------------------------
      */
 

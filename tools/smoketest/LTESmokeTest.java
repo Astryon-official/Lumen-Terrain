@@ -3,7 +3,7 @@ import com.astryon.lte.platform.NativeLoader;
 import com.astryon.lte.platform.Platform;
 
 /*
- * Standalone cross-platform smoke test for LTE 2.0.1.
+ * Standalone cross-platform smoke test for LTE 2.0.0.
  *
  * Exercises the full production resolution chain:
  *   OS/arch detection -> bundled binary selection -> safe extraction
@@ -25,7 +25,7 @@ public class LTESmokeTest {
 
     public static void main(String[] args) throws Exception {
 
-        System.out.println("=== LTE 2.0.1 multi-device JNI smoke test ===\n");
+        System.out.println("=== LTE 2.0.0 multi-device JNI smoke test ===\n");
 
         /*
          * 1. Platform detection.

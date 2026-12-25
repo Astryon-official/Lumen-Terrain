@@ -8,7 +8,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import com.astryon.lte.monitor.DeviceTelemetry;
 
 /*
- * Multi-GPU work scheduler (LTE 2.1).
+ * Multi-GPU work scheduler.
  *
  * Owns the device table and all dispatch decisions:
  *   - Smooth weighted rotation across healthy devices using measured
@@ -32,7 +32,7 @@ public final class DeviceScheduler {
 
     @FunctionalInterface
     interface DeviceProcessor {
-        double[] process(int deviceIndex, int x, int z, int[] heightmap);
+        double[] process(int x, int z, int deviceIndex, int[] heightmap);
     }
 
     /** Retry cadence for unhealthy devices, milliseconds. */
@@ -222,10 +222,14 @@ public final class DeviceScheduler {
 
     /** Number of schedulable devices (may be 0). */
     public static int usableDeviceCount() {
+        return usableDeviceCount(System.nanoTime());
+    }
+
+    static int usableDeviceCount(long nowNanos) {
         Slot[] snapshot = slots;
         int n = 0;
         for (Slot s : snapshot) {
-            if (s.usable) {
+            if (isEligibleForDispatch(s, nowNanos)) {
                 n++;
             }
         }
@@ -233,11 +237,16 @@ public final class DeviceScheduler {
     }
 
     public static long aggregateScore() {
+        return aggregateScore(System.nanoTime());
+    }
+
+    static long aggregateScore(long nowNanos) {
         long total = 0;
         Slot[] snapshot = slots;
         long[] scoreSnapshot = weights;
         for (Slot slot : snapshot) {
-            if (slot.usable && slot.index < scoreSnapshot.length) {
+            if (isEligibleForDispatch(slot, nowNanos)
+                    && slot.index < scoreSnapshot.length) {
                 total += Math.max(0L, scoreSnapshot[slot.index]);
             }
         }
@@ -401,7 +410,7 @@ public final class DeviceScheduler {
         long best = 0;
         for (int i = 0; i < snapshot.length; i++) {
             Slot slot = snapshot[i];
-            if ((slot.usable || nowNanos >= slot.retryAtNanos)
+            if (isEligibleForDispatch(slot, nowNanos)
                     && weights[slot.index] > 0) {
                 eligible.add(i);
                 best = Math.max(best, weights[slot.index]);
@@ -451,10 +460,14 @@ public final class DeviceScheduler {
      * On acquire, marks the slot busy.
      */
     private static boolean tryAcquire(Slot s, long nowNanos) {
-        if (!s.usable && nowNanos < s.retryAtNanos) {
+        if (!isEligibleForDispatch(s, nowNanos)) {
             return false;   // cooling down
         }
         return s.busy.compareAndSet(false, true);
+    }
+
+    private static boolean isEligibleForDispatch(Slot slot, long nowNanos) {
+        return slot.usable || nowNanos >= slot.retryAtNanos;
     }
 
     /**
@@ -471,32 +484,36 @@ public final class DeviceScheduler {
         int deviceIndex = s.index;
         long started = System.nanoTime();
         com.astryon.lte.monitor.LTEStats.gpuWorkStarted();
+        double[] result = null;
+        Throwable failure = null;
 
         try {
-            double[] result = processor.process(
-                    deviceIndex, x, z, heightmap);
-
-            if (result != null && result.length == 256) {
-                System.arraycopy(result, 0, output, 0, 256);
-                report(deviceIndex, true);
-                DeviceTelemetry.recordDispatch(slotIndexOf(s), true,
-                        System.nanoTime() - started);
-                LAST_ACTIVITY_NS.set(System.nanoTime());
-                maybeLogStatus();
-                return true;
-            }
-
+            result = processor.process(x, z, deviceIndex, heightmap);
         } catch (Throwable t) {
-            // handled below
-            // fall through to failure reporting
+            failure = t;
+        }
+
+        if (result != null && result.length == 256) {
+            System.arraycopy(result, 0, output, 0, 256);
+            report(deviceIndex, true);
+            DeviceTelemetry.recordDispatch(slotIndexOf(s), true,
+                    System.nanoTime() - started);
+            LAST_ACTIVITY_NS.set(System.nanoTime());
+            maybeLogStatus();
+            return true;
         }
 
         report(deviceIndex, false);
 
         DeviceTelemetry.recordDispatch(slotIndexOf(s), false,
                 System.nanoTime() - started);
+        String reason = failure != null
+                ? failure.getClass().getSimpleName() + ": "
+                        + String.valueOf(failure.getMessage())
+                : result == null ? "native returned no result"
+                        : "native returned " + result.length + " values";
         System.out.println("[LTE] GPU dispatch failed on device "
-                + deviceIndex + " - cooling down "
+                + deviceIndex + " (" + reason + ") - cooling down "
                 + (COOLDOWN_MS / 1000) + "s");
 
         return false;
@@ -572,8 +589,7 @@ public final class DeviceScheduler {
         if (slot < 0 || slot >= snapshot.length) {
             return false;
         }
-        Slot s = snapshot[slot];
-        return s.usable || System.nanoTime() >= s.retryAtNanos;
+        return isEligibleForDispatch(snapshot[slot], System.nanoTime());
     }
 
     /** Measured benchmark score for the slot, 0 when unknown. */

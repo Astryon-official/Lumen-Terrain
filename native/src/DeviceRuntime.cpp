@@ -591,6 +591,8 @@ bool DeviceRuntime::ProcessTerrain(
     {
         if (NowMs() < dev.cooldownUntilMs)
         {
+            Log(("OpenCL[" + std::to_string(deviceIndex)
+                 + "]: dispatch skipped during device cooldown").c_str());
             return false;
         }
 

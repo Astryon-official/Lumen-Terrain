@@ -16,7 +16,7 @@ LTE observes generated chunks and computes read-only surface diagnostics. Source
 
 The build pins published Fabric Loom 1.19.7 and uses the Gradle 9.8 wrapper. Fabric metadata allows Loader 0.20.1 and later and Java 25 and later; later versions have not been tested here.
 
-This Minecraft 26.4 compatibility update is Lumen Terrain 2.0.1, a patch release on the existing 2.0 line. It does not replace or re-version planned VRAM, DRAM, macOS x86-64, machine-learning, or predictive-generation roadmap milestones.
+The formal development version is **2.0.0** (short form **2.0**) for Minecraft 26.4. Earlier 2.0.1-labeled artifacts were premature metadata for this same intended version, not a separate release. This correction does not change the roadmap's planned VRAM, DRAM, macOS x86-64, machine-learning, or predictive-generation milestones.
 
 ## Read-only analysis pipeline
 
@@ -40,14 +40,14 @@ The C++ CPU implementation and OpenCL kernel share `native/include/TerrainAlgori
 
 ## Native platforms
 
-These are the four targets configured in the native build and JAR assembly workflow:
+These are the four targets configured in the native build and JAR assembly workflow. The CI results below belong to the earlier 2.0.1-labeled candidate and do not verify the corrected 2.0.0 source. The corrected build has passed local Linux x86-64 native/JNI tests and live GPU dispatch; the current four-target CI run and strict cross-platform JAR check remain pending.
 
-| Platform | Native artifact | Verification in this workspace |
+| Platform | Native artifact | Earlier candidate verification |
 |---|---|---|
-| Windows x86-64 | DLL | 26.4 CI build, CPU CTest, and Java tests passed; physical GPU not tested |
-| Linux x86-64 | .so | 26.4 CI and local CMake/OpenCL/JNI smoke tests passed |
-| Linux ARM64 | .so | 26.4 CI build, CTest, and Java tests passed; physical hardware not tested |
-| macOS ARM64 | .dylib | 26.4 CI build, CTest, and Java tests passed; physical hardware not tested |
+| Windows x86-64 | DLL | Earlier candidate CI build, CPU CTest, and Java tests passed; current source not CI-tested; physical GPU not tested |
+| Linux x86-64 | .so | Earlier candidate CI passed; corrected 2.0.0 passed local CMake/OpenCL/JNI tests and 12 live GPU dispatches on Intel UHD 630 |
+| Linux ARM64 | .so | Earlier candidate CI build, CTest, and Java tests passed; current source and physical hardware not tested |
+| macOS ARM64 | .dylib | Earlier candidate CI build, CTest, and Java tests passed; current source and physical hardware not tested |
 
 Windows ARM64 and macOS x86-64 are not supported by the current native bundle. A server without a bundled native library or OpenCL device uses the Java CPU path.
 
@@ -104,7 +104,7 @@ The JAR includes native artifacts staged under native/artifacts/<platform>/. The
 After a successful Actions run, download `lumen-terrain-engine-cross-platform` from the run's **Artifacts** section. Each native build and test report is available separately as `native-<platform-id>` and `test-reports-<platform-id>`. Verify a downloaded JAR with:
 
 ```bash
-python3 tools/verify_native_jar.py lumen-terrain-engine-2.0.1.jar
+python3 tools/verify_native_jar.py lumen-terrain-engine-2.0.0.jar
 ```
 
 Native development requires CMake 3.20 or later, a C++20 compiler, Java 25 JNI headers, and the vendored Khronos OpenCL headers. Linux builds need the OpenCL ICD loader development package (`ocl-icd-opencl-dev` on Ubuntu); macOS links the system OpenCL framework. Windows x86-64 requires the Visual Studio x64 C++ toolchain (`cl.exe` and `lib.exe`): CMake creates a 64-bit OpenCL import library from the vendored `native/third_party/opencl.def`, so an OpenCL SDK is not required to compile. Running the Windows GPU test still requires the standard `OpenCL.dll` loader and compatible Intel/NVIDIA vendor drivers. Hosted CI has no GPU, so it runs the CPU native test on Windows and cannot validate Windows device enumeration or dispatch. Linux and macOS workflow jobs also run the full native harness when their OpenCL loader/framework is available; a physical GPU is not expected there.
@@ -115,7 +115,7 @@ Verification and limitations are recorded in `ENGINEERING-AUDIT.md`. The Java su
 
 Historical 26.3 server testing exercised the generated-chunk observer, CPU/GPU work distribution, and a birch forest area. Separate vanilla-only and LTE worlds used the same seed and settings. Their full saved chunk NBT did not match; repeated vanilla-only runs also differed, so exact vanilla parity is not established by the multi-run test. This is not a Minecraft 26.4 world-generation test. `tools/compare_generated_worlds.py` compares chunk NBT while ignoring only the per-chunk `LastUpdate` game-time field.
 
-Minecraft 26.4 adds Ice Caves and changes world-upgrade generation, data-pack/resource-pack formats, terrain vertex data, and the default graphics backend. LTE's observer consumes generated chunk height data and does not implement terrain generation or client rendering; no rendering/Vulkan code or terrain vertex data is used by this server-only mod. The 26.4 API compatibility build, Java tests, four-platform CI matrix, and strict four-native JAR verification passed. A live 26.4 server/world test was not performed, and no 26.4 vanilla-parity claim is made. See the [verified Actions run](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/48653098222) for the cross-platform JAR artifact.
+Minecraft 26.4 adds Ice Caves and changes world-upgrade generation, data-pack/resource-pack formats, terrain vertex data, and the default graphics backend. LTE's observer consumes generated chunk height data and does not implement terrain generation or client rendering; no rendering/Vulkan code or terrain vertex data is used by this server-only mod. The corrected 2.0.0 build was tested on an isolated Minecraft 26.4 server: 162 generated chunks were observed, with 12 successful Intel UHD 630 GPU dispatches, 150 CPU analyses, and no GPU fallbacks. The four-target CI matrix for this corrected source, client gameplay, and exact vanilla parity remain unverified. Earlier 2.0.1-labeled CI results are historical candidate evidence, not a separate release or approval. See `ENGINEERING-VERIFICATION-REPORT.md` for details.
 
 The local Java 25 JNI smoke test emitted the JVM's restricted-native-access warning for `System.load`; it completed successfully. Later Java runtime versions have not been verified and may require an explicit native-access launch option.
 
