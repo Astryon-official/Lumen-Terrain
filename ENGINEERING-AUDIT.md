@@ -1,6 +1,6 @@
 # Lumen Terrain 2.0.0 engineering audit
 
-> **Versioning correction:** The 2.0.1 heading, version strings, build results, and approval statement below are preserved records of an earlier candidate and its CI run. They were premature metadata for the intended **2.0.0** (short **2.0**) Minecraft 26.4 version, not a separate release. They do not approve the corrected current build; GPU dispatch is now fixed and locally verified, while current four-platform CI remains pending as documented in `ENGINEERING-VERIFICATION-REPORT.md`.
+> **Versioning correction:** The 2.0.1 heading, version strings, build results, and approval statement below are preserved records of an earlier candidate and its CI run. They were premature metadata for the intended **2.0.0** (short **2.0**) Minecraft 26.4 version, not a separate release. They do not constitute separate release approval. The corrected 2.0.0 GPU dispatch and four-platform CI are verified as documented in `ENGINEERING-VERIFICATION-REPORT.md`; manual client gameplay and final release approval remain pending.
 
 ## Root causes
 
@@ -283,3 +283,20 @@ The earlier 2.0.1-labeled CI approval above is historical and does not approve t
 The corrected local 2.0.0 JAR passed the Java suite (33/33), native CTest (2/2), the native OpenCL dispatch/equivalence harness, Python verifier tests (6/6), and packaged JNI smoke test. On the isolated Minecraft 26.4 server, Intel UHD Graphics 630 completed 12 GPU dispatches across 162 observed chunks, with 150 CPU analyses and zero GPU failures/fallbacks. The server was left running with 2.0.0 on port 25566; the original 26.3 server/world and its verified backup remain untouched.
 
 The corrected current source has not run through the four-platform CI workflow. Its local Linux-only JAR correctly fails strict four-platform verification because Windows x86-64, Linux ARM64, and macOS ARM64 binaries are not available locally. No cross-platform artifact was fabricated. Gameplay-client testing and exact vanilla terrain parity remain unverified; therefore the 2.0.0 release is not approved pending the current four-platform workflow and strict artifact verification. No commit, push, or workflow run was made for this correction.
+
+## Final cross-platform CI and packaging verification (2026-12-25)
+
+Commit `df53a3375c28896803d1702ad095d3797c354f28` passed [GitHub Actions run 51756481088](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/51756481088), attempt 2. The first attempt's macOS ARM64 job was cancelled before runner acquisition because GitHub reported hosted macOS ARM64 capacity constraints; retry attempt 2 acquired a runner and all jobs passed.
+
+| Target | Native build | CTest | Java tests | Result |
+|---|---|---:|---:|---|
+| Windows x86-64 | PASS | 1/1 CPU test | 33/33 | PASS |
+| Linux x86-64 | PASS | 2/2 | 33/33 | PASS |
+| Linux ARM64 | PASS | 2/2 | 33/33 | PASS |
+| macOS ARM64 | PASS | 2/2 | 33/33 | PASS |
+
+The assembly job passed Python verifier tests (6/6), built the runtime JAR, verified exactly the four supported native paths with no extras, and uploaded the universal artifact. Artifact URL: `https://github.com/Astryon-official/Lumen-Terrain/actions/runs/51756481088/artifacts/17837662933`; local JAR: `/home/transporteverything/Lumen-Terrain-2.0.0-CI-verified/lumen-terrain-engine-2.0.0.jar`. JAR SHA-256: `6cdacd3f36e837e89bb2bb889d2361796d23304ac991de9801f23c6a6a7895bb`. Artifact ZIP SHA-256: `9b2e89852dfa3f4f1fd40965c1e7347306371b96a48c07a412dd6f35a240476a`, matching GitHub's artifact digest. The artifact's workflow metadata ties it to commit `df53a3375c28896803d1702ad095d3797c354f28`.
+
+`tools/verify_native_jar.py` passed on the downloaded JAR. Its four native entries were independently inspected as Windows x86-64 PE DLL, Linux x86-64 ELF shared object, Linux ARM64 AArch64 ELF shared object, and macOS ARM64 Mach-O shared library. `fabric.mod.json` reports mod version 2.0.0, Minecraft `~26.4`, Loader `>=0.20.1`, and Java `>=25`; Gradle resolves Fabric API 0.169.3+26.4 and the workflow uses Temurin Java 25. CI built from a clean checkout and freshly produced native artifacts, so no local/stale native binary was included.
+
+The isolated Minecraft 26.4 server's preserved verification log still reports 162 analyses, 12 successful GPU dispatches, 150 CPU analyses, zero GPU failures, and zero fallbacks. The server was not running when checked on 2026-12-25 (its screen session and port 25566 were absent); this check did not start or modify it. Its 2.0.0 JAR, test world, logs, original 26.3 server, and backup were left untouched. CI plus the prior live UHD 630 run make the candidate ready for final manual gameplay and physical checks; no official release/tag was created, and exact vanilla terrain parity remains unverified.

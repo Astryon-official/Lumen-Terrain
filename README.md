@@ -40,14 +40,14 @@ The C++ CPU implementation and OpenCL kernel share `native/include/TerrainAlgori
 
 ## Native platforms
 
-These are the four targets configured in the native build and JAR assembly workflow. The CI results below belong to the earlier 2.0.1-labeled candidate and do not verify the corrected 2.0.0 source. The corrected build has passed local Linux x86-64 native/JNI tests and live GPU dispatch; the current four-target CI run and strict cross-platform JAR check remain pending.
+These are the four targets configured in the native build and JAR assembly workflow. The corrected 2.0.0 source passed the four-platform workflow and strict universal-JAR verification in [run 51756481088](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/51756481088). CI validates builds and tests, not physical GPU hardware; the live Intel GPU verification listed below was performed separately on the Linux server.
 
-| Platform | Native artifact | Earlier candidate verification |
+| Platform | Native artifact | 2.0.0 verification |
 |---|---|---|
-| Windows x86-64 | DLL | Earlier candidate CI build, CPU CTest, and Java tests passed; current source not CI-tested; physical GPU not tested |
-| Linux x86-64 | .so | Earlier candidate CI passed; corrected 2.0.0 passed local CMake/OpenCL/JNI tests and 12 live GPU dispatches on Intel UHD 630 |
-| Linux ARM64 | .so | Earlier candidate CI build, CTest, and Java tests passed; current source and physical hardware not tested |
-| macOS ARM64 | .dylib | Earlier candidate CI build, CTest, and Java tests passed; current source and physical hardware not tested |
+| Windows x86-64 | DLL | CI build, CPU CTest (1/1), Java tests (33/33); physical GPU not tested |
+| Linux x86-64 | .so | CI build, CTest (2/2), Java tests (33/33); separately verified 12 live GPU dispatches on Intel UHD 630 |
+| Linux ARM64 | .so | CI build, CTest (2/2), Java tests (33/33); physical hardware not tested |
+| macOS ARM64 | .dylib | CI build, CTest (2/2), Java tests (33/33); physical hardware not tested |
 
 Windows ARM64 and macOS x86-64 are not supported by the current native bundle. A server without a bundled native library or OpenCL device uses the Java CPU path.
 
@@ -115,7 +115,7 @@ Verification and limitations are recorded in `ENGINEERING-AUDIT.md`. The Java su
 
 Historical 26.3 server testing exercised the generated-chunk observer, CPU/GPU work distribution, and a birch forest area. Separate vanilla-only and LTE worlds used the same seed and settings. Their full saved chunk NBT did not match; repeated vanilla-only runs also differed, so exact vanilla parity is not established by the multi-run test. This is not a Minecraft 26.4 world-generation test. `tools/compare_generated_worlds.py` compares chunk NBT while ignoring only the per-chunk `LastUpdate` game-time field.
 
-Minecraft 26.4 adds Ice Caves and changes world-upgrade generation, data-pack/resource-pack formats, terrain vertex data, and the default graphics backend. LTE's observer consumes generated chunk height data and does not implement terrain generation or client rendering; no rendering/Vulkan code or terrain vertex data is used by this server-only mod. The corrected 2.0.0 build was tested on an isolated Minecraft 26.4 server: 162 generated chunks were observed, with 12 successful Intel UHD 630 GPU dispatches, 150 CPU analyses, and no GPU fallbacks. The four-target CI matrix for this corrected source, client gameplay, and exact vanilla parity remain unverified. Earlier 2.0.1-labeled CI results are historical candidate evidence, not a separate release or approval. See `ENGINEERING-VERIFICATION-REPORT.md` for details.
+Minecraft 26.4 adds Ice Caves and changes world-upgrade generation, data-pack/resource-pack formats, terrain vertex data, and the default graphics backend. LTE's observer consumes generated chunk height data and does not implement terrain generation or client rendering; no rendering/Vulkan code or terrain vertex data is used by this server-only mod. The corrected 2.0.0 build was tested on an isolated Minecraft 26.4 server: 162 generated chunks were observed, with 12 successful Intel UHD 630 GPU dispatches, 150 CPU analyses, and no GPU fallbacks. Current-source CI passed all four targets and strict universal-JAR packaging. Client gameplay and exact vanilla parity remain unverified. Earlier 2.0.1-labeled CI results are historical candidate evidence, not a separate release or approval. See `ENGINEERING-VERIFICATION-REPORT.md` for artifact details and remaining manual checks.
 
 The local Java 25 JNI smoke test emitted the JVM's restricted-native-access warning for `System.load`; it completed successfully. Later Java runtime versions have not been verified and may require an explicit native-access launch option.
 

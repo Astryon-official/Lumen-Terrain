@@ -1,30 +1,18 @@
 # Lumen Terrain 2.0.0 Engineering Verification Report
 
-Date: 2026-12-10
+Originally created: 2026-12-10
+
+Last updated: 2026-12-25
 
 > **Versioning correction (2026-12-11):** Later references to 2.0.1 in the historical verification and live-server entries below refer to temporary candidate metadata/artifacts, not a distinct intended release. The formal version remains **2.0.0** (short **2.0**) for Minecraft 26.4. Earlier CI success remains historical evidence for that candidate and does not verify the corrected current tree or resolve its observed GPU dispatch failure. Current GPU investigation results are recorded at the end of this report.
 
 ## 1. Executive summary
 
-**Pre-CI readiness: READY FOR GITHUB ACTIONS.**
+**Cross-platform CI and universal packaging: PASS.** Corrected candidate commit `df53a3375c28896803d1702ad095d3797c354f28` passed [Actions run 51756481088](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/51756481088), including Windows x86-64, Linux x86-64, Linux ARM64, macOS ARM64, and the final strict JAR assembly/upload job. The downloadable JAR is `lumen-terrain-engine-2.0.0.jar`; full artifact details and independent checksums are recorded in the final verification section below.
 
-**Overall 2.0.0 release status: NOT APPROVED.** Readiness means the locally addressable checks and implementation blockers are resolved; it does not approve the release or claim any CI-only target has passed.
+**Release approval: PENDING final manual gameplay/release review.** Local checks passed (33 Java tests, 6 Python verifier tests, native CTest 2/2, OpenCL equivalence, packaged JNI smoke), and physical Linux Intel UHD 630 Minecraft 26.4 testing recorded 162 analyses with 12 GPU dispatches, 150 CPU analyses, and zero GPU failures/fallbacks. This does not establish exact vanilla terrain parity or physical hardware behavior on the other three platforms. The isolated test server was not running when checked on 2026-12-25; its prior test logs/world and the original 26.3 installation/backup were preserved without restarting it.
 
-The implementation has passed local Java tests, a Linux x86-64 native CPU/OpenCL build and test, CMake CTest, JAR-verifier unit tests, Fabric metadata validation, and local Gradle JAR packaging. Source inspection finds no `TerrainCommitter`, block setter, heightmap writer, biome writer, structure writer, or feature writer in the current observer/compute path. The read-only diagnostic implementation is credible from source review.
-
-The local Linux JAR is intentionally incomplete because it contains only the available Linux x86-64 native library. It does not satisfy the strict four-native release bundle, and the strict verifier rejects it as expected for a local-only build.
-
-Release approval remains pending because:
-
-- The current dirty 4-target workflow has not been executed as a newly committed/pushed current-branch CI run.
-- Existing successful GitHub Actions runs ran a stale 5-target matrix that included unsupported Windows ARM64 and may not represent the current 4-target workflow.
-- Windows x86-64 physical hardware remains untested.
-- Linux ARM64 physical hardware is blocked as CI-only.
-- macOS ARM64 physical hardware is blocked as CI-only.
-- Exact vanilla terrain parity is not established.
-- Focused worker lifecycle and native device-index defects were reproduced, corrected, and covered by regression tests.
-- A shutdown-path gap on CPU-only or failed-event-registration startup was found and corrected: a JVM shutdown hook now stops workers before native resources, and skips native teardown if a worker remains active past the bounded stop deadline.
-- The current branch remains a pre-existing dirty working tree; no commit or push was made.
+The implementation remains a read-only diagnostic observer by source inspection; no path in the current observer/compute pipeline writes blocks, heightmaps, biomes, structures, or features. Historical details and superseded status snapshots are retained below; the final CI and packaging state is authoritative.
 
 ## 2. Repository condition before and after testing
 
@@ -593,3 +581,5 @@ The isolated local JAR is `/tmp/lte-final-package-20261225/project/build/libs/lu
 ### CI and release state at follow-up
 
 The four-platform matrix remains Windows x86-64, Linux x86-64, Linux ARM64, and macOS ARM64. The earlier successful Actions run belongs to the historical 2.0.1-labeled candidate and does not verify this corrected source. At this point no current-source commit, push, workflow run, or universal JAR artifact exists. Release approval remains **PENDING** until the current source passes each platform job and the assembly job's strict exact-four-library verifier and artifact upload. Physical client/gameplay testing and exact vanilla terrain parity also remain unverified.
+
+> This was an accurate status snapshot when written. The final 2026-12-25 CI run, universal JAR, and current environment state are recorded in the following section and supersede it.
