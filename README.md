@@ -1,138 +1,606 @@
 # Lumen Terrain
 
-**Server-side terrain diagnostics for Minecraft 26.4 (Fabric).**
+**Hybrid CPU & GPU Terrain Analysis Engine for Minecraft**
 
-LTE observes generated chunks and computes read-only surface diagnostics. Source inspection finds no LTE path that writes chunk blocks, heightmaps, biomes, structures, or features. This describes the inspected code, not an experimental proof that all LTE and vanilla world files are identical. CPU workers and optional OpenCL GPU workers can process separate diagnostic tasks concurrently; this does not accelerate Minecraft's terrain generation.
+![Version](https://img.shields.io/badge/Version-2.0.0-blue?style=flat-square)
+![Minecraft](https://img.shields.io/badge/Minecraft-26.4-green?style=flat-square)
+![Fabric](https://img.shields.io/badge/Mod_Loader-Fabric-dbb58a?style=flat-square)
+![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
+![Platforms](https://img.shields.io/badge/Platforms-4-purple?style=flat-square)
 
-## Compatibility
+Developed by **[Astryon](https://github.com/Astryon-official)**.
 
-| Component | Target |
+[Download](https://github.com/Astryon-official/Lumen-Terrain/releases) · [Report an Issue](https://github.com/Astryon-official/Lumen-Terrain/issues) · [Build Verification](https://github.com/Astryon-official/Lumen-Terrain/actions)
+
+---
+
+## Overview
+
+Lumen Terrain Engine (LTE) is an open-source, server-side Minecraft mod that introduces a hybrid CPU and GPU computing architecture for terrain observation and analysis.
+
+Built using Java, C++, JNI and OpenCL, Lumen Terrain distributes diagnostic workloads across available processing hardware through a dedicated hybrid scheduling system.
+
+Lumen Terrain 2.0 establishes the technical foundation for future terrain computing, advanced hardware integration and intelligent workload scheduling.
+
+The current implementation operates as a read-only observer of generated Minecraft terrain. It does not replace or modify Minecraft's terrain generation pipeline, and it does not currently claim to accelerate vanilla chunk generation.
+
+## Features
+
+### Hybrid CPU & GPU Computing
+
+- Dedicated CPU and GPU worker pools.
+- GPU-preferred hybrid workload scheduling.
+- Automatic hardware detection.
+- Concurrent CPU and GPU diagnostic processing.
+- Automatic CPU fallback when GPU execution is unavailable.
+- GPU device failure recovery and cooldown-based re-probing.
+- Bounded task queues and controlled worker lifecycle management.
+
+### Native Computing Engine
+
+- Native C++20 computing engine.
+- Java Native Interface integration.
+- OpenCL-compatible GPU processing.
+- Native CPU diagnostic processing.
+- Deterministic integer-based terrain diagnostics.
+- Automatic platform detection and native library loading.
+- Universal cross-platform JAR packaging.
+
+### Hardware Intelligence
+
+- CPU and GPU hardware profiling.
+- Automatic backend benchmarking.
+- Cached hardware profiles.
+- GPU device capability detection.
+- Hybrid runtime workload routing.
+- Device health and recovery management.
+
+### Minecraft Integration
+
+- Minecraft 26.4 compatibility.
+- Fabric-based server integration.
+- Generated-chunk observation.
+- Read-only terrain height analysis.
+- Immutable diagnostic result handling.
+- Server lifecycle integration.
+- CPU and GPU workload statistics.
+- GPU failure and fallback telemetry.
+
+## Download
+
+Download Lumen Terrain from the official GitHub Releases page.
+
+**[Download Lumen Terrain](https://github.com/Astryon-official/Lumen-Terrain/releases)**
+
+The universal distribution contains all four supported native platform libraries in a single JAR.
+
+Current version:
+
+| Component | Version |
 |---|---|
+| Lumen Terrain | 2.0.0 |
 | Minecraft | 26.4 |
-| Fabric Loader | 0.20.1 (tested) |
+| Fabric Loader | 0.20.1 minimum |
 | Fabric API | 0.169.3+26.4 |
-| Java | 25 (required; later runtime versions have not been verified) |
-| Gradle wrapper | 9.8.0 |
+| Java | 25 |
 
-The build pins published Fabric Loom 1.19.7 and uses the Gradle 9.8 wrapper. Fabric metadata allows Loader 0.20.1 and later and Java 25 and later; later versions have not been tested here.
+Universal artifact:
 
-The formal development version is **2.0.0** (short form **2.0**) for Minecraft 26.4. Earlier 2.0.1-labeled artifacts were premature metadata for this same intended version, not a separate release. This correction does not change the roadmap's planned VRAM, DRAM, macOS x86-64, machine-learning, or predictive-generation milestones.
+`lumen-terrain-engine-2.0.0.jar`
 
-## Read-only analysis pipeline
+Individual native libraries do not need to be downloaded separately.
 
-LTE listens to Fabric API's `ServerChunkEvents.CHUNK_LOAD` event and observes only callbacks whose `generated` flag is true. This is the supported replacement for the deprecated `CHUNK_GENERATE` event. It copies a dimension-aware 256-column surface snapshot and queues only that detached integer array. Minecraft's `ChunkAccess.getHeight` lazily creates and stores a heightmap when one is absent, so LTE does not call it. LTE reads an already-present heightmap through the read-only heightmap collection, or scans chunk block states with the exact `WORLD_SURFACE_WG` predicate if the map is absent.
+## Supported Platforms
 
-The snapshot copy allocates and copies 256 heights for each observed chunk. When a suitable heightmap is already available, LTE reads 256 column values; when it is unavailable, the callback may scan block states down the chunk's full build-height range for each column until it finds a matching surface. That fallback can cost more. Snapshot extraction happens in the generated-chunk callback, so this work can add CPU time to the generation thread. Normally only the detached diagnostic computation is queued for workers; if the bounded queue is full, LTE computes that small CPU diagnostic inline in the callback. These are potential timing and CPU costs, not evidence that LTE changes world-generation output.
+Lumen Terrain supports the following native operating system and architecture combinations.
 
-Workers derive the L1 height gradient between each column and its in-chunk +X and +Z neighbors. The OpenCL kernel uses signed 64-bit integer math; the Java/native CPU implementations use the same contract, including full-range integer heights. The result is used only for aggregate diagnostics; LTE has no chunk mutation or terrain-commit path.
-
-The event handler does not wait for worker computation. Source inspection shows that neither the queued path nor the queue-full inline path writes block states, heightmaps, random state, biome data, structures, or feature data. There are no in-generation noise, density, material-rule, or feature calculations in LTE that can be safely substituted for Minecraft's implementations, so those remain outside LTE's diagnostic pipeline.
-
-The CPU/GPU work accelerates only derived surface diagnostics; it does not accelerate vanilla terrain generation. True generation acceleration needs a separately validated replacement for a specific vanilla calculation and exact parity tests before it can be enabled.
-
-## Compute backends
-
-LTE runs dedicated CPU workers and one GPU worker for each schedulable OpenCL device. The bounded queue assigns each independent task to exactly one worker pool using measured CPU/GPU throughput, current worker/device load, queued work, and GPU availability. `backend=auto` uses a capacity-weighted hybrid policy; `backend=gpu` gives GPU tasks preference while CPU workers continue processing separate tasks; `backend=cpu` disables GPU task routing. GPU work that fails is retried on CPU. Multiple GPUs share work through the device scheduler.
-
-Status output reports actual CPU/GPU task counts, GPU fallbacks, queue-full CPU fallbacks, CPU worker utilization and throughput, queue latency, and per-device active state, utilization, dispatches, failures, and measured throughput. Device discovery by itself is not counted as GPU work.
-
-The C++ CPU implementation and OpenCL kernel share `native/include/TerrainAlgorithm.h`. The Java CPU path returns the same per-column integer gradients. GPU support is optional and requires a compatible OpenCL runtime and driver. Reported native loading, discovery, JNI, or dispatch failures leave the Java CPU backend available; a process-level native or driver fault cannot be contained in-process.
-
-## Native platforms
-
-These are the four targets configured in the native build and JAR assembly workflow. The corrected 2.0.0 source passed the four-platform workflow and strict universal-JAR verification in [run 51756481088](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/51756481088). CI validates builds and tests, not physical GPU hardware; the live Intel GPU verification listed below was performed separately on the Linux server.
-
-| Platform | Native artifact | 2.0.0 verification |
+| Operating System | Architecture | Automated Build & Testing |
 |---|---|---|
-| Windows x86-64 | DLL | CI build, CPU CTest (1/1), Java tests (33/33); physical GPU not tested |
-| Linux x86-64 | .so | CI build, CTest (2/2), Java tests (33/33); separately verified 12 live GPU dispatches on Intel UHD 630 |
-| Linux ARM64 | .so | CI build, CTest (2/2), Java tests (33/33); physical hardware not tested |
-| macOS ARM64 | .dylib | CI build, CTest (2/2), Java tests (33/33); physical hardware not tested |
+| Windows | x86-64 | Passed |
+| Linux | x86-64 | Passed |
+| Linux | ARM64 | Passed |
+| macOS | ARM64 (Apple Silicon) | Passed |
 
-Windows ARM64 and macOS x86-64 are not supported by the current native bundle. A server without a bundled native library or OpenCL device uses the Java CPU path.
+### Currently Unsupported Platforms
+
+- Windows ARM64.
+- macOS x86-64 (Intel).
+- 32-bit operating systems.
+
+Automated platform verification does not establish physical GPU compatibility on every supported platform.
+
+## System Requirements
+
+### Required
+
+- Minecraft Java Edition 26.4 server.
+- Fabric Loader 0.20.1 or later.
+- Compatible Fabric API for Minecraft 26.4.
+- Java 25.
+- A supported operating system and CPU architecture.
+
+### Optional GPU Requirements
+
+- An OpenCL-compatible GPU.
+- Compatible GPU drivers.
+- A functioning OpenCL runtime.
+
+A GPU is not required to run Lumen Terrain. CPU diagnostic processing remains available when GPU execution is unavailable.
+
+Java 25 is the verified runtime. Later Java versions have not been independently validated.
 
 ## Installation
 
-Install the mod JAR and Fabric API in the server's mods directory, then start the dedicated server with Java 25 or later. LTE is a server mod and does not require a client mod.
+1. Install a Fabric Minecraft 26.4 server.
+2. Install the compatible Fabric API.
+3. Download the Lumen Terrain universal JAR.
+4. Place `lumen-terrain-engine-2.0.0.jar` into the server's `mods` directory.
+5. Start the Minecraft server.
+6. Review the server console for Lumen Terrain initialization and hardware detection messages.
+
+Example server directory:
+
+```text
+minecraft-server/
+├── config/
+├── mods/
+│   ├── fabric-api.jar
+│   └── lumen-terrain-engine-2.0.0.jar
+├── world/
+├── server.properties
+└── fabric-server-launch.jar
+```
+
+Lumen Terrain is a server-side mod. It does not implement client rendering or require a client-side terrain rendering component.
 
 ## Configuration
 
-LTE creates config/lte.properties with these settings:
+Lumen Terrain provides configurable diagnostic processing through its configuration file:
 
-```properties
-backend=auto
-gpuDevice=auto
-allowSlowDevices=true
-workerThreads=auto
-maxQueueSize=512
-verbose=false
+```text
+config/lte.properties
 ```
 
-- backend: auto (hybrid), gpu (GPU-preferred hybrid), or cpu (CPU-only).
-- gpuDevice: auto or a device index.
-- allowSlowDevices: allow slower usable GPUs to participate.
-- workerThreads: CPU worker count. `auto` uses min(4, max(1, CPU cores / 4)); explicit values can be 1 to 8. LTE adds one GPU worker per schedulable device.
-- maxQueueSize: maximum queued and active read-only analyses. If full, the new chunk's small diagnostic analysis runs inline on CPU.
-- verbose: print per-chunk diagnostics.
+The engine supports CPU processing and GPU-preferred hybrid processing.
 
-## Build and verification
+When GPU processing is configured and a compatible device is available, Lumen Terrain can initialize both CPU and GPU workers.
 
-Build and run the Java test suite:
+Example startup output:
+
+```text
+[LTE] Native core initialized (v2.0.0)
+[LTE] Native version: 2.0.0
+[LTE] GPU runtime available: true
+[LTE] GPU ready: Intel(R) UHD Graphics 630
+[LTE] Usable GPU devices: 1
+[LTE] Hybrid worker pool started: CPU workers=1, GPU workers=1
+```
+
+Actual CPU and GPU workload distribution is reported through Lumen Terrain's runtime statistics.
+
+GPU initialization alone does not establish successful GPU dispatch.
+
+## Engine Architecture
+
+Lumen Terrain uses a modular hybrid computing architecture.
+
+```mermaid
+flowchart TD
+    A[Minecraft Server] --> B[Generated Chunk Observer]
+    B --> C[Immutable Terrain Snapshot]
+    C --> D[Bounded Task Queue]
+    D --> E[Hybrid Device Scheduler]
+    E --> F[CPU Worker Pool]
+    E --> G[GPU Worker Pool]
+    F --> H[CPU Terrain Diagnostics]
+    G --> I[JNI Native Interface]
+    I --> J[OpenCL GPU Backend]
+    J --> K[Diagnostic Results]
+    H --> K
+    K --> L[Runtime Statistics]
+    J -. GPU Failure .-> M[CPU Fallback]
+    M --> H
+```
+
+### CPU Processing
+
+The CPU backend provides terrain diagnostic processing independently of GPU availability.
+
+CPU workers can process scheduled diagnostic workloads and provide fallback processing when GPU execution fails.
+
+### GPU Processing
+
+The GPU backend uses OpenCL through the native computing engine.
+
+Compatible GPU devices are detected, initialized and made available to the hybrid scheduler.
+
+GPU processing is used for supported diagnostic workloads. Successful dispatches and device failures are tracked through runtime telemetry.
+
+### Hybrid Scheduling
+
+The hybrid scheduler manages workload distribution between CPU and GPU workers.
+
+Its responsibilities include:
+
+- Device selection.
+- Workload routing.
+- Device availability tracking.
+- Failure recovery.
+- Cooldown management.
+- CPU fallback.
+- Worker lifecycle management.
+
+The configured processing policy determines runtime routing. Hardware benchmark scores and legacy backend preferences do not independently establish actual workload distribution.
+
+### Native Platform Layer
+
+The native platform layer detects the operating system and architecture, selects the appropriate packaged native library, and loads it through JNI.
+
+The universal JAR contains native binaries for all four supported platforms.
+
+## Engineering Verification
+
+Lumen Terrain 2.0.0 has completed automated cross-platform build, test and packaging verification.
+
+### Automated Test Results
+
+| Verification | Result |
+|---|---|
+| Java test executions across four platforms | 132/132 passed |
+| Native CI test executions | 7/7 passed |
+| Python verification tests | 6/6 passed |
+| Native CPU/OpenCL equivalence | Passed locally |
+| Packaged JNI smoke test | Passed locally |
+| Universal JAR assembly | Passed |
+| Strict native packaging verification | Passed |
+
+### Cross-Platform CI
+
+| Platform | Java Tests | Native CTest |
+|---|---:|---:|
+| Windows x86-64 | 33/33 | 1/1 |
+| Linux x86-64 | 33/33 | 2/2 |
+| Linux ARM64 | 33/33 | 2/2 |
+| macOS ARM64 | 33/33 | 2/2 |
+
+### Physical GPU Verification
+
+Lumen Terrain 2.0.0 was tested on an isolated Minecraft 26.4 server using Intel UHD Graphics 630 under Linux.
+
+| Runtime Metric | Result |
+|---|---:|
+| Total terrain analyses | 162 |
+| CPU analyses | 150 |
+| Successful GPU dispatches | 12 |
+| GPU failures | 0 |
+| GPU fallbacks | 0 |
+
+These results demonstrate successful CPU and GPU diagnostic execution on the tested hardware.
+
+They do not represent Minecraft chunk generation performance or a general performance benchmark.
+
+### Verified Build
+
+Source revision:
+
+```text
+f6945bde6accb1e28c2b4ce6b7495c89695c5a32
+```
+
+GitHub Actions run:
+
+[Run 51759727287](https://github.com/Astryon-official/Lumen-Terrain/actions/runs/51759727287)
+
+Universal JAR SHA-256:
+
+```text
+30afc34e2687c92a874e2f4a4916bf6060c54a4b557dacdf70c0f9206ae3750a
+```
+
+The checksum applies to the extracted JAR, not the downloaded GitHub Actions ZIP archive.
+
+## Current Limitations
+
+Lumen Terrain remains under active development.
+
+The following limitations apply to version 2.0.0:
+
+- Physical GPU verification has been completed on Intel UHD Graphics 630 under Linux.
+- Additional physical GPU validation remains outstanding on Windows, Linux ARM64 and macOS.
+- Dedicated GPU compatibility requires further physical hardware testing.
+- Comprehensive client gameplay testing remains outstanding.
+- Exact vanilla terrain parity has not been independently established.
+- Later Java runtime versions have not been verified.
+- Minecraft versions other than the declared target are not guaranteed to work.
+- Current terrain processing is diagnostic and read-only.
+- Accelerated vanilla chunk generation is not currently implemented or claimed.
+
+Hosted GitHub Actions runners do not provide comprehensive physical GPU testing. Successful compilation and automated testing must not be interpreted as proof of GPU compatibility on every device.
+
+Detailed verification evidence, historical investigations and outstanding engineering requirements are documented in:
+
+- [Engineering Audit](ENGINEERING-AUDIT.md)
+- [Engineering Verification Report](ENGINEERING-VERIFICATION-REPORT.md)
+
+## Development
+
+### Development Requirements
+
+- Java Development Kit 25.
+- CMake 3.20 or later.
+- A C++20-compatible compiler.
+- Java 25 JNI headers.
+- Git.
+- Python 3.
+- Platform-specific native build tools.
+
+The repository includes vendored Khronos OpenCL headers.
+
+### Clone the Repository
 
 ```bash
-./gradlew clean test build
+git clone https://github.com/Astryon-official/Lumen-Terrain.git
+cd Lumen-Terrain
 ```
 
-Build and run the native test executable:
+### Java Build
+
+Linux and macOS:
+
+```bash
+./gradlew build
+```
+
+Windows:
+
+```powershell
+.\gradlew.bat build
+```
+
+### Java Tests
+
+Linux and macOS:
+
+```bash
+./gradlew test
+```
+
+Windows:
+
+```powershell
+.\gradlew.bat test
+```
+
+### Native Build
 
 ```bash
 cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
-cmake --build native/build --config Release --parallel
-native/build/LTE_Test
+cmake --build native/build --config Release
 ```
 
-The portable CPU-only native test is registered with CTest and does not require an OpenCL runtime:
+### Native Tests
 
 ```bash
 ctest --test-dir native/build --build-config Release --output-on-failure
 ```
 
-Run `LTE_Test` separately when an OpenCL runtime is installed. It checks CPU/OpenCL equivalence on every enumerated device, and completes with the CPU checks when no device is available. Windows runtime OpenCL comes from installed GPU drivers; the native DLL is linked to the standard `OpenCL.dll` loader.
+Run the `LTE_Test` native test executable separately when an OpenCL runtime is installed.
 
-The JAR includes native artifacts staged under native/artifacts/<platform>/. The workflow builds Windows x86-64, Linux x86-64, Linux ARM64, and macOS ARM64; each matrix job runs CTest and the Java tests. It uploads each platform binary and its test report for inspection, then a dependent job assembles the runtime JAR and checks that it contains exactly the four expected native paths with no unsupported or extra native files. A failed matrix build/test or package check prevents the final JAR artifact from being uploaded. A local JAR without staged native artifacts remains CPU-capable. Gradle staging clears its prior generated output before collecting artifacts, preventing stale platform binaries from leaking into a later local build.
+The native test harness checks CPU/OpenCL equivalence on enumerated devices and completes CPU checks when no compatible GPU device is available.
 
-After a successful Actions run, download `lumen-terrain-engine-cross-platform` from the run's **Artifacts** section. Each native build and test report is available separately as `native-<platform-id>` and `test-reports-<platform-id>`. Verify a downloaded JAR with:
+### Linux Native Dependencies
+
+Linux native builds require the OpenCL ICD loader development package.
+
+For Ubuntu and Debian-based distributions:
+
+```bash
+sudo apt install build-essential cmake ocl-icd-opencl-dev
+```
+
+A compatible vendor OpenCL runtime is required for actual GPU execution.
+
+### Windows Native Dependencies
+
+Windows x86-64 builds require the Visual Studio x64 C++ toolchain, including:
+
+- `cl.exe`
+- `lib.exe`
+- CMake
+
+CMake generates a 64-bit OpenCL import library from the vendored definition file:
+
+```text
+native/third_party/opencl.def
+```
+
+A separate OpenCL SDK is not required to compile the native engine.
+
+Actual GPU execution requires the standard `OpenCL.dll` loader and compatible vendor GPU drivers.
+
+### macOS Native Dependencies
+
+macOS ARM64 builds require:
+
+- Apple Silicon hardware or a compatible ARM64 build environment.
+- Xcode Command Line Tools.
+- CMake.
+- Java 25 JNI headers.
+
+The native engine links against the system OpenCL framework.
+
+### Native Access
+
+Java 25 may emit a restricted-native-access warning when Lumen Terrain loads its native library through `System.load`.
+
+The verified Java 25 JNI smoke test completed successfully despite this warning.
+
+Later Java versions may require explicit native-access configuration.
+
+## Universal JAR Packaging
+
+Lumen Terrain's GitHub Actions workflow builds and tests native components across all four supported platforms.
+
+Each platform job:
+
+1. Compiles the native engine.
+2. Executes the configured native tests.
+3. Executes the Java test suite.
+4. Uploads its native library.
+5. Uploads its test reports.
+
+A dependent packaging job assembles the universal JAR and performs strict native artifact verification.
+
+The packaging verifier ensures that the JAR contains exactly the four expected native platform paths, without missing, duplicate or unsupported native libraries.
+
+A failed platform build, test or packaging check prevents the final universal artifact from being uploaded.
+
+Native artifacts are staged under:
+
+```text
+native/artifacts/<platform>/
+```
+
+Gradle clears previously generated native staging output before collecting artifacts, preventing stale native binaries from leaking into subsequent builds.
+
+A local JAR built without staged native artifacts remains capable of Java CPU diagnostic processing.
+
+### Downloading CI Artifacts
+
+After a successful GitHub Actions run, download:
+
+```text
+lumen-terrain-engine-cross-platform
+```
+
+from the workflow's **Artifacts** section.
+
+Individual native builds and test reports are also available separately:
+
+```text
+native-<platform-id>
+test-reports-<platform-id>
+```
+
+### Verifying a Downloaded JAR
 
 ```bash
 python3 tools/verify_native_jar.py lumen-terrain-engine-2.0.0.jar
 ```
 
-Native development requires CMake 3.20 or later, a C++20 compiler, Java 25 JNI headers, and the vendored Khronos OpenCL headers. Linux builds need the OpenCL ICD loader development package (`ocl-icd-opencl-dev` on Ubuntu); macOS links the system OpenCL framework. Windows x86-64 requires the Visual Studio x64 C++ toolchain (`cl.exe` and `lib.exe`): CMake creates a 64-bit OpenCL import library from the vendored `native/third_party/opencl.def`, so an OpenCL SDK is not required to compile. Running the Windows GPU test still requires the standard `OpenCL.dll` loader and compatible Intel/NVIDIA vendor drivers. Hosted CI has no GPU, so it runs the CPU native test on Windows and cannot validate Windows device enumeration or dispatch. Linux and macOS workflow jobs also run the full native harness when their OpenCL loader/framework is available; a physical GPU is not expected there.
+### Verifying the SHA-256 Checksum
 
-## Current verification and limits
+Linux:
 
-Verification and limitations are recorded in `ENGINEERING-AUDIT.md`. The Java suite covers queue lifecycle, hybrid routing policy, deterministic diagnostics, and CPU fallback. Native CPU/OpenCL comparisons use exact integer gradients.
-
-Historical 26.3 server testing exercised the generated-chunk observer, CPU/GPU work distribution, and a birch forest area. Separate vanilla-only and LTE worlds used the same seed and settings. Their full saved chunk NBT did not match; repeated vanilla-only runs also differed, so exact vanilla parity is not established by the multi-run test. This is not a Minecraft 26.4 world-generation test. `tools/compare_generated_worlds.py` compares chunk NBT while ignoring only the per-chunk `LastUpdate` game-time field.
-
-Minecraft 26.4 adds Ice Caves and changes world-upgrade generation, data-pack/resource-pack formats, terrain vertex data, and the default graphics backend. LTE's observer consumes generated chunk height data and does not implement terrain generation or client rendering; no rendering/Vulkan code or terrain vertex data is used by this server-only mod. The corrected 2.0.0 build was tested on an isolated Minecraft 26.4 server: 162 generated chunks were observed, with 12 successful Intel UHD 630 GPU dispatches, 150 CPU analyses, and no GPU fallbacks. Current-source CI passed all four targets and strict universal-JAR packaging. Client gameplay and exact vanilla parity remain unverified. Earlier 2.0.1-labeled CI results are historical candidate evidence, not a separate release or approval. See `ENGINEERING-VERIFICATION-REPORT.md` for artifact details and remaining manual checks.
-
-The local Java 25 JNI smoke test emitted the JVM's restricted-native-access warning for `System.load`; it completed successfully. Later Java runtime versions have not been verified and may require an explicit native-access launch option.
-
-The former `NoiseBasedChunkGenerator` mixin was diagnostic only: it called `TerrainAnalyzer.analyze` at the end of `buildSurface`. Source inspection found no code that applied its detached height-modification output to Minecraft chunks, and no `TerrainCommitter` implementation. The mixin and its configuration were intentionally removed when observation moved to Fabric's generated-chunk event. The previously reported misplaced wood and unusually tall birch symptoms remain unreproduced, and their root cause is unknown. The existing test server world and its EULA file were preserved; isolated copies were used for world-generation comparisons.
-
-## Project layout
-
+```bash
+sha256sum lumen-terrain-engine-2.0.0.jar
 ```
+
+macOS:
+
+```bash
+shasum -a 256 lumen-terrain-engine-2.0.0.jar
+```
+
+Windows PowerShell:
+
+```powershell
+Get-FileHash .\lumen-terrain-engine-2.0.0.jar -Algorithm SHA256
+```
+
+Compare the resulting checksum with the checksum published for the corresponding verified artifact.
+
+## Project Structure
+
+```text
+Lumen-Terrain/
+├── .github/
+│   └── workflows/
+├── native/
+├── src/
+│   ├── main/
+│   └── test/
+├── tools/
+├── ENGINEERING-AUDIT.md
+├── ENGINEERING-VERIFICATION-REPORT.md
+├── README.md
+└── LICENSE
+```
+
+### Java Architecture
+
+```text
 com.astryon.lte
-├── chunk/       task lifecycle, bounded queue, immutable result handoff
-├── terrain/     generated-height snapshot and CPU surface diagnostics
-├── generation/  hybrid diagnostic task routing and fallback
-├── gpu/         JNI bridge and device scheduling
-├── platform/    native platform detection, extraction, and loading
-├── benchmark/   backend benchmarks and profile selection
-├── events/      generated-chunk observation and server lifecycle
-└── monitor/     CPU/GPU workload, latency, and fallback statistics
+├── chunk/       Task lifecycle and bounded queues
+├── terrain/     Terrain snapshots and CPU diagnostics
+├── generation/  Hybrid routing and fallback
+├── gpu/         JNI integration and device scheduling
+├── platform/    Native platform detection and loading
+├── benchmark/   Hardware benchmarking and profiling
+├── events/      Chunk observation and server lifecycle
+└── monitor/     Workload and runtime statistics
 ```
 
-LTE is MIT licensed.
+## Roadmap
+
+Lumen Terrain 2.0 establishes the foundation for future development of the Lumen Terrain Engine.
+
+Planned areas of development include:
+
+- Advanced VRAM integration.
+- Advanced DRAM integration.
+- Additional platform support.
+- Machine learning integration.
+- Predictive generation research.
+- Intelligent terrain workload scheduling.
+- Expanded hardware compatibility.
+- Improved diagnostic and performance telemetry.
+
+Future functionality remains subject to engineering research, implementation and verification.
+
+Planned features should not be interpreted as functionality already available in the current release.
+
+## Contributing
+
+Contributions, bug reports and technical feedback are welcome.
+
+When reporting an issue, include:
+
+- Lumen Terrain version.
+- Minecraft version.
+- Fabric Loader and Fabric API versions.
+- Operating system and architecture.
+- Java version.
+- CPU and GPU models.
+- GPU driver and OpenCL runtime information, where applicable.
+- Relevant server logs.
+- Steps to reproduce the issue.
+
+Remove private information, credentials and authentication tokens from logs before submitting them.
+
+For development contributions:
+
+- Preserve existing platform compatibility.
+- Include regression tests for bug fixes.
+- Maintain accurate engineering documentation.
+- Do not introduce unsupported performance claims.
+- Ensure changes pass the relevant automated verification checks.
+
+[Report an Issue](https://github.com/Astryon-official/Lumen-Terrain/issues)
+
+## License
+
+Lumen Terrain is open-source software licensed under the MIT License.
+
+See [LICENSE](LICENSE) for the full license terms.
+
+---
+
+## Astryon
+
+Lumen Terrain is developed by **Astryon**, an independent software development organisation.
+
+[GitHub Organisation](https://github.com/Astryon-official) · [Lumen Terrain Repository](https://github.com/Astryon-official/Lumen-Terrain)
+
+**Lumen Terrain Engine — Building the foundation for intelligent terrain computing.**
